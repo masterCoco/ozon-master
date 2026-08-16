@@ -1,0 +1,43 @@
+# ===== 依赖 =====
+node_modules/
+backend/node_modules/
+venv/
+.venv/
+env/
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# ===== 日志 =====
+*.log
+backend.log
+frontend.log
+
+# ===== 环境变量 / 密钥（切勿入库）=====
+.env
+*.env
+*.local
+
+# ===== 数据库（含 Ozon 密钥，切勿入库）=====
+backend/data/*.db
+backend/data/*.sqlite
+backend/data/*.sqlite3
+
+# ===== 项目记忆（不入库）=====
+.workbuddy/
+
+# ===== 构建产物 =====
+dist/
+build/
+*.tsbuildinfo
+
+# ===== 系统 =====
+.DS_Store
+Thumbs.db
+
+# ===== 临时 / 缓存 =====
+.cache/
+.tmp/

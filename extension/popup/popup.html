@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>Ozon 采集助手</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="header">
+    <span class="logo">Ozon 采集助手</span>
+    <span class="status" id="pageStatus">检测中…</span>
+  </div>
+
+  <!-- 未识别页面 -->
+  <div id="unsupportedView" class="view hidden">
+    <p class="empty">请在 1688 商品页面使用此插件</p>
+    <p class="hint">支持：detail.1688.com（详情页）或 s.1688.com（搜索页）</p>
+    <button id="open1688" class="btn-link">打开 1688 首页</button>
+  </div>
+
+  <!-- 详情页：单个采集 -->
+  <div id="detailView" class="view hidden">
+    <div class="section">
+      <div class="section-title">商品摘要</div>
+      <div class="product-summary" id="productSummary">采集中…</div>
+    </div>
+
+    <!-- 采集图片：可勾选网格（默认全选） -->
+    <div class="section">
+      <div class="section-title">
+        <span>采集图片</span>
+        <span class="img-tools">
+          <span class="img-counter" id="imgCounter">0 / 0</span>
+          <button id="imgSelectAllBtn" class="btn-sm">全选</button>
+        </span>
+      </div>
+      <div class="img-grid" id="imgGrid"></div>
+      <p class="hint">点图片可取消/勾选，仅勾选的图片会导入商品库</p>
+    </div>
+
+    <!-- SKU 规格列表：每个 SKU 对应属性 + 各自图片 + 手动进价（可勾选导入） -->
+    <div class="section" id="skuSection">
+      <div class="section-title">
+        <span>SKU 规格</span>
+        <span class="img-tools">
+          <span class="img-counter" id="skuCounter">0 / 0</span>
+          <button id="skuSelectAllBtn" class="btn-sm">全选</button>
+        </span>
+      </div>
+      <div class="sku-list" id="skuList"></div>
+      <p class="hint">每行：勾选 + 缩略图 + 规格 + 进价(手填)。重量/尺寸在下方「可选补充」区填</p>
+    </div>
+
+    <div class="section">
+      <div class="section-title">采集信息 <span id="scoreBadge" class="score-badge">0</span></div>
+      <div class="field-grid" id="fieldGrid"></div>
+    </div>
+
+    <!-- 缺失字段手动补全（可选补充，不阻塞采集；进价在每行 SKU 里填）-->
+    <div class="section hidden" id="manualFillSection">
+      <div class="section-title">可选：现在补充（留空也可采集）</div>
+      <div class="manual-fill">
+        <label>重量 (g)</label>
+        <input type="number" id="manualWeight" step="1" placeholder="例：300">
+      </div>
+      <div class="manual-fill">
+        <label>条码 (EAN-13)</label>
+        <input type="text" id="manualBarcode" placeholder="13 位数字，可留空">
+      </div>
+      <div class="manual-fill">
+        <label>包装尺寸 (长×宽×高cm)</label>
+        <input type="text" id="manualSize" placeholder="例：20×15×8">
+      </div>
+      <p class="hint">进价在每个 SKU 行内填写；其余字段可导入后在商品列表补</p>
+    </div>
+
+    <!-- 运费模拟器：卡运费最低的批量，算单件到手成本（方案A+B） -->
+    <div class="section hidden" id="freightSection">
+      <div class="section-title">运费模拟器 · 最优批量</div>
+
+      <div class="fr-card">
+        <div class="fr-row">
+          <label>计费方式</label>
+          <select id="frMode">
+            <option value="weight">按重量续重</option>
+            <option value="piece">按件计费</option>
+            <option value="free">卖家包邮</option>
+          </select>
+        </div>
+        <div class="fr-row" id="frFreeRow">
+          <label>满额包邮(¥)</label>
+          <input type="number" id="frFreeAmount" step="1" min="0" placeholder="0=无">
+        </div>
+        <div class="fr-row" id="frWeightRow">
+          <label>首重运费(¥)</label>
+          <input type="number" id="frFirstFee" step="0.5" min="0" placeholder="例：8">
+          <label>续重(¥/kg)</label>
+          <input type="number" id="frAddFee" step="0.5" min="0" placeholder="例：2">
+        </div>
+        <div class="fr-row hidden" id="frPieceRow">
+          <label>首件运费(¥)</label>
+          <input type="number" id="frFirstPieceFee" step="0.5" min="0" placeholder="例：8">
+          <label>续件(¥)</label>
+          <input type="number" id="frAddPieceFee" step="0.5" min="0" placeholder="例：2">
+        </div>
+      </div>
+
+      <div class="fr-card">
+        <div class="fr-row">
+          <label>单件进价(¥)</label>
+          <input type="number" id="frUnitPrice" step="0.01" min="0" placeholder="取自商品价">
+        </div>
+        <div class="fr-row">
+          <label>单件重量(g)</label>
+          <input type="number" id="frUnitWeight" step="1" min="0" placeholder="取自商品重量">
+        </div>
+        <div class="fr-row">
+          <label>SKU</label>
+          <select id="frSkuSel"></select>
+        </div>
+      </div>
+
+      <div class="fr-card">
+        <div class="fr-row fr-qty-row">
+          <label>下单数量</label>
+          <span id="frQtyLabel" class="fr-qty">1</span>
+          <span class="fr-unit">件</span>
+          <input type="range" id="frQty" min="1" max="50" value="1" class="fr-slider">
+        </div>
+      </div>
+
+      <div class="fr-result">
+        <div class="fr-line"><span>总运费</span><b id="frFreight">¥0.00</b></div>
+        <div class="fr-line"><span>商品总价</span><b id="frGoods">¥0.00</b></div>
+        <div class="fr-line"><span>到手总成本</span><b id="frTotal">¥0.00</b></div>
+        <div class="fr-line fr-perunit"><span>单件到手成本</span><b id="frPerUnit">¥0.00</b></div>
+        <div class="fr-best" id="frBest">—</div>
+      </div>
+      <p class="hint">拖动数量滑块，找到「单件到手成本」最低的最优批量（绿字提示）</p>
+    </div>
+
+    <div class="section hidden" id="aiSection">
+      <div class="section-title">导入后自动执行</div>
+      <ul class="ai-list">
+        <li>AI 翻译中文属性为俄语</li>
+        <li>匹配 Ozon 类目 + 必填属性映射</li>
+        <li>生成 3 候选标题 + 20 搜索标签</li>
+        <li>反向定价 → 卢布售价</li>
+      </ul>
+    </div>
+
+    <button id="importBtn" class="btn-primary" disabled>一键导入到商品库</button>
+    <div style="display:flex;gap:6px;margin-top:4px">
+      <button id="openSidePanelBtn" class="btn-sm outline" style="flex:1">打开侧边栏（不掉线）</button>
+    </div>
+    <p class="hint" style="margin-top:2px">侧边栏开法：① 点上方按钮 ② 右键插件图标 →「在侧边栏中打开」</p>
+    <div id="importStatus" class="import-status hidden"></div>
+
+    <!-- 调试：导出真实页面原始数据，用于校准采集器 -->
+    <div class="section debug-section">
+      <div class="section-title">调试 · 导出原始数据</div>
+      <p class="hint">在真实 1688 页面点此，把页面真实结构复制到剪贴板，贴给开发者即可校准采集器</p>
+      <button id="dumpBtn" class="btn-sm">导出原始数据</button>
+      <span id="dumpStatus" class="hint"></span>
+      <textarea id="rawDump" class="raw-dump hidden" readonly placeholder="点上方按钮后，这里会显示页面原始数据，可全选复制"></textarea>
+    </div>
+  </div>
+
+  <!-- 搜索页：批量采集 -->
+  <div id="searchView" class="view hidden">
+    <div class="section">
+      <div class="section-title">搜索页批量采集</div>
+      <p class="hint">在搜索结果页的每个商品上会显示复选框，勾选后点下方按钮批量导入。</p>
+      <div class="batch-info" id="batchInfo">已选 0 个商品</div>
+    </div>
+    <button id="batchImportBtn" class="btn-primary" disabled>批量导入 (<span id="batchCount">0</span>)</button>
+    <div id="batchStatus" class="import-status hidden"></div>
+  </div>
+
+  <!-- 设置 -->
+  <div class="footer">
+    <button id="settingsToggle" class="btn-link">设置后端地址</button>
+    <div id="settingsPanel" class="settings-panel hidden">
+      <label>API 地址</label>
+      <input type="text" id="apiBaseInput" placeholder="http://localhost:8000">
+      <button id="saveApiBtn" class="btn-sm">保存</button>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

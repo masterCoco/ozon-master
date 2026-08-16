@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>Ozon 采集助手 - 侧边栏</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body style="background:#fef08a;">
+  <!-- ====== 终极版本标识：全屏黄底红字，不可能看不到 ====== -->
+  <div style="background:#dc2626;color:#fff;text-align:center;padding:8px;font-size:18px;font-weight:bold;letter-spacing:2px;">
+    ★ 新版 V2 2026-08-15 16:15 ★
+  </div>
+  <div class="app">
+    <!-- 顶栏 -->
+    <div class="header">
+      <span class="title">Ozon 采集助手</span>
+      <span class="subtitle" id="pageStatus">v2.0.0 · 等待页面…</span>
+      <!-- HTML层版本标识：如果看不到 v2.0.0 说明 Chrome 在跑旧缓存 -->
+    </div>
+
+    <!-- 主操作区 -->
+    <div class="section" id="actionSection">
+      <button class="btn primary" id="extractBtn">采集当前页面</button>
+      <button class="btn" id="importAllBtn" disabled>一键导入全部</button>
+      <span class="hint" id="actionHint">在 1688 商品详情页点击「采集」</span>
+    </div>
+
+    <!-- 页面实时进价联动横幅 -->
+    <div class="section hidden" id="liveSection">
+      <div class="live-banner idle" id="liveBanner"></div>
+    </div>
+
+    <!-- 商品信息 -->
+    <div class="section hidden" id="productSection">
+      <div class="section-head">商品信息</div>
+      <div class="form-row">
+        <label>标题</label>
+        <div class="text-value" id="spTitle">-</div>
+      </div>
+      <div class="form-row">
+        <label>来源</label>
+        <div class="text-value" id="spUrl">-</div>
+      </div>
+      <div class="form-row">
+        <label>SKU 数</label>
+        <span class="badge" id="spSkuCount">0</span>
+      </div>
+      <div class="form-row">
+        <label>图片数</label>
+        <span class="badge" id="spImgCount">0</span>
+      </div>
+
+    <!-- 导入结果 -->
+
+    <!-- 图片选择 -->
+    <div class="section hidden" id="imageSection">
+      <div class="section-head">
+        <span>商品图片</span>
+        <span class="badge" id="spImageSelectCount">0/0</span>
+      </div>
+      <div class="image-grid" id="spImageGrid"></div>
+      <div class="row-between">
+        <button class="btn small" id="spImageSelectAll">全选</button>
+        <button class="btn small" id="spImageSelectNone">全不选</button>
+      </div>
+    </div>
+
+    <!-- SKU 列表 -->
+    <div class="section hidden" id="skuSection">
+      <div class="section-head">
+        <span>SKU 列表</span>
+        <span class="badge" id="spSkuSelectCount">0/0</span>
+      </div>
+      <div class="sku-list" id="spSkuList"></div>
+      <div class="row-between">
+        <button class="btn small" id="spSkuSelectAll">全选</button>
+        <button class="btn small" id="spSkuSelectNone">全不选</button>
+      </div>
+    </div>
+
+    <!-- 全局补充字段（商品级默认值，导入时应用到所选 SKU） -->
+    <div class="section hidden" id="manualFillSection">
+      <div class="section-head">商品级补充（应用到所选 SKU）</div>
+      <div class="form-group">
+        <label>重量(g)</label>
+        <input type="number" id="spManualWeight" placeholder="例: 400">
+      </div>
+      <div class="form-group">
+        <label>尺寸(cm)</label>
+        <input type="text" id="spManualSize" placeholder="例: 30x20x10 长x宽x高">
+      </div>
+      <div class="form-group">
+        <label>条码</label>
+        <input type="text" id="spManualBarcode" placeholder="可选">
+      </div>
+    </div>
+
+    <!-- 导入结果 -->
+    <div class="section hidden" id="importResultSection">
+      <div class="section-head">导入结果</div>
+      <div id="importResultList"></div>
+    </div>
+
+    <!-- 调试区 -->
+    <div class="section debug-section">
+      <div class="section-head">调试</div>
+      <button class="btn small outline" id="spDumpRawBtn">导出原始数据</button>
+      <textarea class="dump-textarea" id="spDumpArea" placeholder="原始页面结构…" readonly></textarea>
+    </div>
+  </div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

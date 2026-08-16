@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>自动化选品 · 候选看板原型（沿用现有 Token）</title>
+<style>
+  /* ===== 全部沿用 Sourcing.vue / Products.vue 现有取值，不新造 ===== */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px;
+    background: #0f141b;
+    color: #e0e6ed;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px;
+  }
+  .page { max-width: 1180px; margin: 0 auto; }
+
+  /* 分段 tab —— 复用 Products.vue .filter-btn */
+  .tab-bar { display: flex; gap: 4px; margin-bottom: 22px; }
+  .filter-btn {
+    padding: 8px 18px; background: transparent; border: 1px solid #1e2d3d;
+    border-radius: 8px; color: #8899aa; font-size: 13px; cursor: pointer; transition: all .2s;
+  }
+  .filter-btn:hover { border-color: #4fc3f7; color: #b0c4d8; }
+  .filter-btn.active { background: rgba(79,195,247,0.15); border-color: #4fc3f7; color: #4fc3f7; font-weight: 600; }
+
+  .zone-title { color: #e0e6ed; font-size: 15px; font-weight: 600; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; }
+  .zone-title .sub { color: #6b7d8e; font-size: 12px; font-weight: 400; }
+
+  .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .left-filters { display: flex; gap: 4px; }
+
+  /* 按钮 —— 沿用 Sourcing.vue .btn-batch 青色 */
+  .btn-batch {
+    padding: 8px 16px; background: rgba(79,195,247,0.15); border: 1px solid #4fc3f7;
+    border-radius: 8px; color: #4fc3f7; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .btn-batch:hover { background: rgba(79,195,247,0.25); }
+  .btn-real-task {
+    padding: 8px 16px; background: rgba(255,193,7,0.12); border: 1px solid rgba(255,193,7,0.35);
+    border-radius: 8px; color: #ffc107; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+
+  /* 任务卡片行 —— 复用 .result-card 外观转行布局 */
+  .task-card {
+    background: rgba(20,30,43,0.6); border: 1px solid #1e2d3d; border-radius: 12px;
+    padding: 14px 16px; margin-bottom: 10px; display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+  }
+  .task-name { font-weight: 600; color: #e0e6ed; min-width: 160px; }
+  .task-meta { color: #8899aa; font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .task-meta b { color: #b0c4d8; font-weight: 600; }
+  .src-lock { color: #1d9e75; font-size: 12px; }
+  .src-toggle { color: #8899aa; font-size: 12px; cursor: pointer; padding: 2px 8px; border: 1px solid #1e2d3d; border-radius: 6px; }
+  .src-toggle.on { color: #4fc3f7; border-color: #4fc3f7; }
+  .task-ops { margin-left: auto; display: flex; gap: 6px; }
+
+  /* 文字操作按钮 —— 复用 Products.vue .btn-action */
+  .btn-action {
+    min-width: 40px; height: 28px; padding: 0 10px; border-radius: 8px; border: none;
+    background: transparent; color: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; transition: background .2s;
+  }
+  .btn-action:hover { background: rgba(79,195,247,0.1); }
+  .btn-action.primary { color: #4fc3f7; font-weight: 600; }
+  .btn-action.subtle { color: #5a6a7a; }
+  .btn-action.subtle:hover { background: rgba(90,106,122,0.1); }
+
+  /* 状态徽标 —— 直接复用 Products.vue .badge-* */
+  .badge { padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; display: inline-block; }
+  .badge-green { background: rgba(76,175,80,0.15); color: #81c784; }
+  .badge-blue  { background: rgba(79,195,247,0.15); color: #4fc3f7; }
+  .badge-teal  { background: rgba(29,158,117,0.15); color: #1d9e75; border: 1px solid rgba(29,158,117,0.3); }
+  .badge-yellow{ background: rgba(255,183,77,0.15); color: #ffb74d; }
+  .badge-gray  { background: rgba(136,153,170,0.15); color: #8899aa; }
+  .badge-gray.dim { opacity: 0.55; }
+  .badge-red   { background: rgba(244,67,54,0.15); color: #ef5350; }
+
+  /* 任务状态区 */
+  .status-bar {
+    display: flex; align-items: center; gap: 28px; flex-wrap: wrap;
+    background: rgba(20,30,43,0.6); border: 1px solid #1e2d3d; border-radius: 12px; padding: 14px 18px; margin-bottom: 14px;
+  }
+  .stat { display: flex; flex-direction: column; gap: 2px; }
+  .stat .k { color: #6b7d8e; font-size: 12px; }
+  .stat .v { color: #e0e6ed; font-size: 18px; font-weight: 700; font-family: 'Monaco','Consolas',monospace; }
+  .stat .v.accent { color: #4fc3f7; }
+
+  /* 降级告警 —— 复用 Sourcing.vue .real-task-hint 黄色 */
+  .degrade-hint {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 8px 14px;
+    background: rgba(255,193,7,0.1); border: 1px solid rgba(255,193,7,0.2); border-radius: 8px;
+    font-size: 12px; color: #ffc107;
+  }
+
+  /* 数据表 —— 复用 Products.vue .data-table */
+  .data-table { width: 100%; border-collapse: collapse; background: rgba(20,30,43,0.6); border: 1px solid #1e2d3d; border-radius: 12px; overflow: hidden; }
+  .data-table th { text-align: left; padding: 12px 14px; font-size: 13px; font-weight: 600; color: #8899aa; background: rgba(30,45,61,0.5); border-bottom: 1px solid #1e2d3d; }
+  .data-table td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid rgba(30,45,61,0.3); vertical-align: middle; }
+  .data-table tr:last-child td { border-bottom: none; }
+  .ozon-title { color: #e0e6ed; max-width: 240px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .price { font-family: 'Monaco','Consolas',monospace; font-weight: 600; white-space: nowrap; }
+  .price.rub { color: #4fc3f7; }
+  .price.cny { color: #b0c4d8; }
+  .muted { color: #6b7d8e; }
+  .act-col { display: flex; gap: 4px; }
+  .score { font-family: 'Monaco','Consolas',monospace; font-weight: 700; font-size: 15px; }
+  .note { color: #6b7d8e; font-size: 12px; margin: 10px 2px 0; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- 顶部分段 tab（沿用 Products.vue .filter-btn） -->
+  <div class="tab-bar">
+    <button class="filter-btn">手动选品</button>
+    <button class="filter-btn active">自动选品</button>
+  </div>
+
+  <!-- Zone A 任务配置区 -->
+  <h3 class="zone-title">选品任务 <span class="sub">定时扫描 + 评分 + 候选库</span></h3>
+  <div class="toolbar">
+    <div class="left-filters">
+      <button class="filter-btn active">全部</button>
+      <button class="filter-btn">启用</button>
+      <button class="filter-btn">暂停</button>
+    </div>
+    <button class="btn-batch">新建任务</button>
+  </div>
+
+  <div class="task-card">
+    <div class="task-name">蓝牙耳机（每日）</div>
+    <div class="task-meta">
+      <span>频率 <b>每日 06:00</b></span>
+      <span>阈值 <b>≥70</b></span>
+      <span class="src-lock">Ozon 必开·锁</span>
+      <span class="src-toggle on">1688 比价：开</span>
+    </div>
+    <div class="task-ops">
+      <button class="btn-action primary">立即扫描</button>
+      <button class="btn-action">编辑</button>
+      <button class="btn-action subtle">暂停</button>
+      <button class="btn-action subtle">删除</button>
+    </div>
+  </div>
+
+  <div class="task-card">
+    <div class="task-name">女装连衣裙（每小时）</div>
+    <div class="task-meta">
+      <span>频率 <b>每小时</b></span>
+      <span>阈值 <b>≥65</b></span>
+      <span class="src-lock">Ozon 必开·锁</span>
+      <span class="src-toggle">1688 比价：关</span>
+    </div>
+    <div class="task-ops">
+      <button class="btn-action primary">立即扫描</button>
+      <button class="btn-action">编辑</button>
+      <button class="btn-action subtle">启用</button>
+      <button class="btn-action subtle">删除</button>
+    </div>
+  </div>
+
+  <!-- Zone C 任务状态区（含降级告警） -->
+  <h3 class="zone-title" style="margin-top:26px;">任务状态 <span class="sub">蓝牙耳机（每日）</span></h3>
+  <div class="degrade-hint">
+    已降级 · 种子库兜底（1688 真实比价不可用，利润按种子库估算，仅供参考）
+  </div>
+  <div class="status-bar">
+    <div class="stat"><span class="k">上次运行</span><span class="v">2026-08-11 06:00</span></div>
+    <div class="stat"><span class="k">扫描商品</span><span class="v">1,284</span></div>
+    <div class="stat"><span class="k">候选数</span><span class="v accent">37</span></div>
+    <button class="btn-real-task" style="margin-left:auto;">立即扫描</button>
+  </div>
+
+  <!-- Zone B 候选列表（按分数降序） -->
+  <h3 class="zone-title" style="margin-top:26px;">候选看板 <span class="sub">按分数排序 · 共 37 个候选</span></h3>
+  <div class="toolbar">
+    <div class="left-filters">
+      <button class="filter-btn active">全部</button>
+      <button class="filter-btn">候选</button>
+      <button class="filter-btn">已建商品</button>
+      <button class="filter-btn">已忽略</button>
+    </div>
+  </div>
+
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>分数</th>
+        <th>Ozon 商品名</th>
+        <th>Ozon 价格</th>
+        <th>销量</th>
+        <th>评分</th>
+        <th>1688 比价</th>
+        <th>利润空间</th>
+        <th>状态</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><span class="score">92</span></td>
+        <td><div class="ozon-title">Беспроводные наушники Bluetooth 5.3 с шумоподавлением</div></td>
+        <td class="price rub">1,290 ₽</td>
+        <td class="price">2.3万</td>
+        <td class="muted">4.8</td>
+        <td class="price cny">¥45</td>
+        <td><span class="badge badge-green">41%</span></td>
+        <td><span class="badge badge-blue">候选</span></td>
+        <td><div class="act-col"><button class="btn-action primary">建商品</button><button class="btn-action subtle">忽略</button></div></td>
+      </tr>
+      <tr>
+        <td><span class="score">87</span></td>
+        <td><div class="ozon-title">Наушники TWS вкладыши спортивные водонепроницаемые</div></td>
+        <td class="price rub">980 ₽</td>
+        <td class="price">1.7万</td>
+        <td class="muted">4.7</td>
+        <td class="price cny">¥38</td>
+        <td><span class="badge badge-green">38%</span></td>
+        <td><span class="badge badge-blue">候选</span></td>
+        <td><div class="act-col"><button class="btn-action primary">建商品</button><button class="btn-action subtle">忽略</button></div></td>
+      </tr>
+      <tr>
+        <td><span class="score">74</span></td>
+        <td><div class="ozon-title">Детские наушники Bluetooth с ограничением громкости</div></td>
+        <td class="price rub">750 ₽</td>
+        <td class="price">8,420</td>
+        <td class="muted">4.5</td>
+        <td class="price cny">¥29</td>
+        <td><span class="badge badge-yellow">22%</span></td>
+        <td><span class="badge badge-blue">候选</span></td>
+        <td><div class="act-col"><button class="btn-action primary">建商品</button><button class="btn-action subtle">忽略</button></div></td>
+      </tr>
+      <tr>
+        <td><span class="score">68</span></td>
+        <td><div class="ozon-title">Наушники с держателем для шеи беспроводные</div></td>
+        <td class="price rub">640 ₽</td>
+        <td class="price">5,310</td>
+        <td class="muted">4.3</td>
+        <td class="badge badge-gray">未比价</td>
+        <td><span class="badge badge-gray">--</span></td>
+        <td><span class="badge badge-green">已建商品</span></td>
+        <td><div class="act-col"><button class="btn-action subtle">查看</button></div></td>
+      </tr>
+      <tr>
+        <td><span class="score">61</span></td>
+        <td><div class="ozon-title">Проводные наушники с микрофоном универсальные</div></td>
+        <td class="price rub">420 ₽</td>
+        <td class="price">3,980</td>
+        <td class="muted">4.1</td>
+        <td class="price cny">¥18</td>
+        <td><span class="badge badge-yellow">19%</span></td>
+        <td><span class="badge badge-gray dim">已忽略</span></td>
+        <td><div class="act-col"><button class="btn-action subtle">恢复</button></div></td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="note">建商品后状态翻为「已建商品」并跳转到商品库；忽略后行变灰。所有按钮均为中文文字，无图标、无 emoji。</div>
+
+</div>
+</body>
+</html>
