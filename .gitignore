@@ -4,6 +4,8 @@ backend/node_modules/
 venv/
 .venv/
 env/
+.deps/
+backend/.deps/
 
 # ===== Python =====
 __pycache__/

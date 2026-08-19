@@ -79,7 +79,6 @@
           </div>
           <div class="action-secondary">
             <button @click="$router.push(`/ai-workbench?pid=${p.id}`)" class="btn-link">优化</button>
-            <button @click="quickGenerateImage(p)" class="btn-link" :disabled="generatingImage === p.id">{{ generatingImage === p.id ? '生成中' : '生图' }}</button>
             <button @click="openSkuManager(p)" class="btn-link">SKU</button>
             <button @click="$router.push('/ozon-attributes/' + p.id)" class="btn-link">属性</button>
             <button @click="deleteProduct(p.id)" class="btn-link btn-del">删除</button>
@@ -349,7 +348,6 @@ export default {
       highlightId: null,
       galleryProduct: null,
       generating: false,
-      generatingImage: null,   // 正在生图的商品ID
       // 富内容预览
       richPreview: {
         show: false,
@@ -550,28 +548,6 @@ export default {
         toast.error('生成失败：' + (e.response?.data?.error || e.message))
       }
       this.generating = false
-    },
-    // 快捷 AI 生图（商品行直接点，不需要选参考图）
-    async quickGenerateImage(p) {
-      if (!confirm(`为「${p.title_cn || p.title_ru || '该商品'}」生成 AI 主图？\n将自动生成 5 张白底电商图并上传 OSS（约需 30~60 秒，请稍候）。`)) return
-      this.generatingImage = p.id
-      try {
-        const res = await axios.post('/api/images/generate-listing-v2', {
-          product_id: p.id,
-          style_preset: 'white_bg',
-        }, { timeout: 180000 })
-        if (res.data.success) {
-          const justUrls = (res.data.urls || []).map(u => typeof u === 'string' ? u: (u.url || ''))
-          toast.success(res.data.message || `AI 生图完成！${res.data.generated || 0} 张图片已上传 OSS`)
-          this.refreshGallery(p.id, justUrls)
-        } else {
-          toast.error('生图失败：' + (res.data.message || res.data.error || '未知错误'))
-        }
-      } catch (e) {
-        const msg = e.response?.data?.message || e.response?.data?.error || e.message
-        toast.error('生图失败：' + msg)
-      }
-      this.generatingImage = null
     },
     async previewRich(id) {
       this.richPreview = { show: true, loading: true, error: '', blocks: [] }

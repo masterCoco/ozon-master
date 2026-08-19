@@ -3,7 +3,7 @@
 // 点页面不会关闭（Side Panel 固有优势）
 // 版本: v2.0 — 完整SKU卡片(四列输入+计算+AI预览) + 页面实时联动 + 反向点选
 
-const EXT_VERSION = "v2.0.0"; // 顶栏显示，确认是否加载新版
+const EXT_VERSION = "v2.1.0"; // 顶栏显示，确认是否加载新版
 
 // ====== 状态 ======
 let spProduct = null;
