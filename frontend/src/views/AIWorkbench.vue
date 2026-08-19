@@ -101,7 +101,6 @@
         <div class="scenes-grid" v-if="scenes.scenes">
           <div class="scene-card" v-for="(scene, i) in scenes.scenes" :key="i">
             <div class="scene-name">{{ scene.name }}</div>
-            <div class="scene-desc">{{ sceneDescs[i] || '' }}</div>
             <div class="scene-tags">
               <span v-for="(tag, j) in scene.tags" :key="j" class="scene-tag">{{ tag }}</span>
             </div>
@@ -110,8 +109,8 @@
         <div v-else class="empty-hint">等待场景识别...</div>
 
         <div class="prompt-box">
-          <label class="lbl">生成描述 (Prompt)</label>
-          <textarea v-model="masterPrompt" rows="3" class="ipt area" placeholder="场景识别后将自动生成 Prompt..."></textarea>
+          <label class="lbl">生成描述 (Prompt) — 供「自由创作」生图使用</label>
+          <textarea v-model="masterPrompt" rows="3" class="ipt area" placeholder="场景识别后将自动生成 Prompt，也可手动编辑..."></textarea>
         </div>
       </div>
     </section>
@@ -141,7 +140,7 @@
         <div class="cw-block" v-if="copywriting.desc_cn">
           <div class="cw-block-title">商品描述</div>
           <div class="cw-lang-row desc-row">
-            <div class="cw-lang-item"><span class="lang-tag cn">中文</span><span class="cw-text pre">{{ copywriting.desc_cn }}</span><button class="btn-xs" @click="clip(copywriting.desc_cn)">全部复制</button><button class="btn-xs" @click="clip(copywriting.desc_cn)">复制</button></div>
+            <div class="cw-lang-item"><span class="lang-tag cn">中文</span><span class="cw-text pre">{{ copywriting.desc_cn }}</span><button class="btn-xs" @click="clip(copywriting.desc_cn)">复制</button></div>
             <div class="cw-lang-item"><span class="lang-tag en">EN</span><span class="cw-text pre">{{ copywriting.desc_en }}</span><button class="btn-xs" @click="clip(copywriting.desc_en)">复制</button></div>
             <div class="cw-lang-item ru-item"><span class="lang-tag ru">RU</span><span class="cw-text pre">{{ copywriting.desc_ru }}</span><button class="btn-xs" @click="clip(copywriting.desc_ru)">复制</button></div>
           </div>
@@ -166,55 +165,96 @@
           <div class="tags-actions">
             <button class="btn-xs" @click="clip(hotTags.tags.map(t => t.cn).join(' '))">中文复制</button>
             <button class="btn-xs" @click="clip(hotTags.tags.map(t => t.ru).join(', '))">俄文复制</button>
-            <button class="btn-xs btn-primary" @click="clipAllTags">全部复制</button>
+            <button class="btn-xs btn-fill" @click="clipAllTags">全部复制</button>
           </div>
         </div>
         <div v-else class="empty-hint">等待标签生成...</div>
       </div>
     </section>
 
-    <!-- ===== 图片生成 ===== -->
+    <!-- ===== 08 图片生成（统一入口：Listing 组图 / 自由创作） ===== -->
     <section class="wb-section" id="image-gen">
       <div class="sec-header">
         <span class="sec-num">08</span>
         <span class="sec-title">图片生成</span>
+        <span class="model-badge">Opus · gpt-image-2 文生图</span>
       </div>
       <div class="sec-body">
-        <div class="img-model-row">
-          <span class="lbl">生成模型</span>
-          <button :class="['model-btn', { active: imgModel === 'gpt-image-2' }]" @click="imgModel = 'gpt-image-2'">GPT Image 2</button>
+        <!-- 模式切换 -->
+        <div class="mode-tabs">
+          <button :class="['mode-tab', { active: imgMode === 'listing' }]" @click="imgMode = 'listing'">
+            Listing 组图<span class="mode-sub">生成后自动存入商品图库</span>
+          </button>
+          <button :class="['mode-tab', { active: imgMode === 'free' }]" @click="imgMode = 'free'">
+            自由创作<span class="mode-sub">按 Prompt 生成，可下载</span>
+          </button>
         </div>
-        <div class="img-options">
-          <div class="opt-group">
-            <span class="lbl">图片尺寸</span>
-            <div class="size-btns">
-              <button v-for="s in sizeOptions" :key="s" :class="['size-btn', { active: imgSize === s }]" @click="imgSize = s">{{ s }}</button>
-            </div>
+
+        <!-- Listing 模式 -->
+        <template v-if="imgMode === 'listing'">
+          <div class="gen-notice" v-if="!selectedPid">
+            请先在顶部选择商品，生成的组图将上传 OSS 并追加到该商品的图片库。
+          </div>
+          <div class="style-grid">
+            <button v-for="s in stylePresets" :key="s.key"
+                    :class="['style-card', { active: imgStyle === s.key }]"
+                    @click="imgStyle = s.key">
+              <span class="style-name">{{ s.name }}</span>
+            </button>
           </div>
           <div class="opt-group">
-            <span class="lbl">生成数量</span>
+            <span class="lbl">生成数量（按电商角色分工：主图 / 细节 / 场景 / 包装 …）</span>
             <div class="count-btns">
-              <button v-for="n in [1,2,3,4]" :key="n" :class="['count-btn', { active: imgCount === n }]" @click="imgCount = n">{{ n }}</button>
+              <button v-for="n in [3, 5, 8]" :key="n" :class="['count-btn', { active: imgCount === n }]" @click="imgCount = n">{{ n }} 张</button>
             </div>
           </div>
-        </div>
-        <div class="watermark-toggle">
-          <span class="lbl">下载水印</span>
-          <label class="switch"><input type="checkbox" v-model="watermarkEnabled"><span class="slider"></span></label>
-          <span class="hint">开启后下载的图片将自动添加水印文字</span>
-        </div>
-        <button class="btn-generate" @click="generateImages" :disabled="imgGenerating || !masterPrompt.trim()">
-          <span v-if="imgGenerating" class="spin">⟳</span>
-          {{ imgGenerating ? '生成中...' : '生成图片' }}
-        </button>
+          <button class="btn-generate" @click="generateListingImages" :disabled="imgGenerating || !selectedPid">
+            <span v-if="imgGenerating" class="spin">⟳</span>
+            {{ imgGenerating ? '生成中（约 30~60 秒）...' : '生成并存入商品图库' }}
+          </button>
+        </template>
+
+        <!-- 自由创作模式 -->
+        <template v-else>
+          <div class="prompt-box">
+            <label class="lbl">Prompt（场景识别完成后自动填入，可编辑）</label>
+            <textarea v-model="freePrompt" rows="3" class="ipt area" placeholder="描述想要生成的图片，如：焊接手套特写，工业风背景，专业产品摄影..."></textarea>
+          </div>
+          <div class="free-options">
+            <div class="opt-group">
+              <span class="lbl">尺寸</span>
+              <div class="size-btns">
+                <button v-for="s in sizeOptions" :key="s.value" :class="['size-btn', { active: freeSize === s.value }]" @click="freeSize = s.value">{{ s.label }}</button>
+              </div>
+            </div>
+            <div class="opt-group">
+              <span class="lbl">数量</span>
+              <div class="count-btns">
+                <button v-for="n in [1, 2, 3, 4]" :key="n" :class="['count-btn', { active: freeCount === n }]" @click="freeCount = n">{{ n }} 张</button>
+              </div>
+            </div>
+          </div>
+          <button class="btn-generate" @click="generateFreeImages" :disabled="imgGenerating || !freePrompt.trim()">
+            <span v-if="imgGenerating" class="spin">⟳</span>
+            {{ imgGenerating ? '生成中...' : '生成图片' }}
+          </button>
+        </template>
+
+        <!-- 结果区 -->
         <div class="img-results" v-if="generatedImages.length">
           <div v-for="(img, i) in generatedImages" :key="i" class="img-result-card">
-            <img :src="img.url || `data:image/png;base64,${img.b64_json}`" referrerpolicy="no-referrer" />
+            <img :src="imgSrc(img)" referrerpolicy="no-referrer" />
             <div class="img-meta">
-              <span>{{ imgModel }} · {{ imgSize }}</span>
-              <a v-if="img.url" :href="img.url" target="_blank">查看原图</a>
+              <span>{{ imgMode === 'listing' ? '已入库 · OSS' : imgSizeLabel }}</span>
+              <div class="img-ops">
+                <button class="btn-xs" @click="downloadImage(img, i)">下载</button>
+                <a v-if="img.url" :href="img.url" target="_blank" class="img-link">原图</a>
+              </div>
             </div>
           </div>
+        </div>
+        <div class="result-actions" v-if="imgMode === 'listing' && generatedImages.length">
+          <router-link to="/products" class="btn-sm btn-outline">前往商品库查看图库</router-link>
         </div>
       </div>
     </section>
@@ -226,13 +266,6 @@
 
 <script>
 import axios from 'axios'
-
-const SCENE_DESCS = [
-  '适合Ozon平台主图，展示手套整体外观和关键特性标注，使用火焰背景突出耐高温特性，添加醒目的功能图标和文字标注',
-  '展示手套在实际焊接或工业作业场景中的使用效果，突出防护功能和专业性',
-  '特写展示手套的表面纹理、缝线工艺、手掌防滑设计和双层结构细节',
-  '展示手套的正面、背面、侧面和内部结构，全方位呈现产品细节和尺寸信息',
-]
 
 export default {
   name: 'AIWorkbench',
@@ -258,21 +291,33 @@ export default {
       // 05 场景识别
       scenes: {},
       masterPrompt: '',
-      sceneDescs: SCENE_DESCS,
       // 06 营销文案
       copywriting: {},
       cwInputText: '',
       // 07 热门标签
       hotTags: {},
-      // 08 图片生成
-      imgModel: 'gpt-image-2',
-      imgSize: '3:4',
-      imgCount: 4,
-      watermarkEnabled: false,
+      // 08 图片生成（统一入口）
+      imgMode: 'listing',          // 'listing' 存入商品图库 | 'free' 自由创作
+      imgStyle: 'white_bg',
+      imgCount: 5,
+      stylePresets: [
+        { key: 'white_bg',   name: '纯白底电商图' },
+        { key: 'home_scene', name: '温馨家居场景' },
+        { key: 'outdoor',    name: '户外自然场景' },
+        { key: 'instagram',  name: 'Instagram风格' },
+        { key: 'minimalist', name: '极简高级感' },
+        { key: 'russia',     name: '俄罗斯本土场景' },
+      ],
+      freePrompt: '',
+      freeSize: '1024x1024',
+      freeCount: 1,
+      sizeOptions: [
+        { label: '1:1 方形', value: '1024x1024' },
+        { label: '2:3 竖版', value: '1024x1536' },
+        { label: '3:2 横版', value: '1536x1024' },
+      ],
       imgGenerating: false,
       generatedImages: [],
-      // 尺寸选项
-      sizeOptions: ['1:1', '3:2', '2:3', '16:9', '9:16', '4:5', '3:4'],
       // Toast
       toast: { show: false, message: '', type: 'success' },
     }
@@ -282,11 +327,43 @@ export default {
       if (!this.heatFilter) return this.keywords
       return this.keywords.filter(kw => kw.heat === this.heatFilter)
     },
+    imgSizeLabel() {
+      const s = this.sizeOptions.find(x => x.value === this.freeSize)
+      return s ? s.label : this.freeSize
+    },
+  },
+  watch: {
+    // 商品库「去生图/AI优化」跳转 /ai-workbench?pid=xxx 时自动选中商品
+    '$route.query.pid': {
+      immediate: false,
+      handler(pid) { this.applyPid(pid) },
+    },
   },
   mounted() {
-    this.loadProducts()
+    this.loadProducts().then(() => {
+      this.applyPid(this.$route.query.pid)
+    })
+  },
+  // keep-alive 缓存页二次进入时 mounted 不再触发，用 activated 兜底
+  activated() {
+    this.applyPid(this.$route.query.pid)
   },
   methods: {
+    applyPid(pid) {
+      const id = parseInt(pid, 10)
+      if (!id || id === this.selectedPid) return
+      if (this.products.length) {
+        this.selectedPid = id
+        this.onSelectProduct()
+      } else {
+        this.loadProducts().then(() => {
+          if (this.products.some(p => p.id === id)) {
+            this.selectedPid = id
+            this.onSelectProduct()
+          }
+        })
+      }
+    },
     async loadProducts() {
       try {
         const res = await axios.get('/api/products?limit=100')
@@ -309,8 +386,6 @@ export default {
       if (!this.selectedPid) { this.showToast('请先选择商品', 'warning'); return }
       this.loading = true
       try {
-        const title = ''
-        const desc = this.productDescription
         await Promise.all([
           this.fetchKeywords(),
           this.fetchAnalysis(),
@@ -418,23 +493,46 @@ export default {
     // ---- 标签操作 ----
     clipAllTags() {
       if (!this.hotTags.tags) return
-        const cn = this.hotTags.tags.map(t => t.cn).join(' ')
-        const ru = this.hotTags.tags.map(t => t.ru).join(', ')
-        this.clip(`中文: ${cn}\n俄文: ${ru}`)
+      const cn = this.hotTags.tags.map(t => t.cn).join(' ')
+      const ru = this.hotTags.tags.map(t => t.ru).join(', ')
+      this.clip(`中文: ${cn}\n俄文: ${ru}`)
     },
 
-    // ---- 图片生成 ----
-    async generateImages() {
-      if (!this.masterPrompt.trim()) { this.showToast('请先生成场景 Prompt', 'warning'); return }
+    // ---- 图片生成（统一入口，与商品库画廊共用同一条后端链路） ----
+    async generateListingImages() {
+      if (!this.selectedPid) { this.showToast('请先选择商品', 'warning'); return }
       this.imgGenerating = true
       this.generatedImages = []
       try {
         const res = await axios.post('/api/ai-workbench/generate-image', {
-          prompt: this.masterPrompt,
-          model: this.imgModel,
-          n: this.imgCount,
-          size: this.imgSize === '3:4' ? '768x1024' : this.imgSize === '4:3' ? '1024x768' : this.imgSize,
-        })
+          mode: 'listing',
+          product_id: this.selectedPid,
+          style_preset: this.imgStyle,
+          n_images: this.imgCount,
+        }, { timeout: 180000 })
+        if (res.data.success) {
+          this.generatedImages = (res.data.urls || []).map(u => ({ url: u }))
+          this.showToast(res.data.message || `成功生成 ${res.data.generated} 张，已存入商品图库`, 'success')
+        } else {
+          this.showToast(res.data.error || '生成失败', 'error')
+        }
+      } catch (e) {
+        this.showToast('生成失败: ' + (e.response?.data?.error || e.message), 'error')
+      } finally {
+        this.imgGenerating = false
+      }
+    },
+    async generateFreeImages() {
+      if (!this.freePrompt.trim()) { this.showToast('请填写 Prompt', 'warning'); return }
+      this.imgGenerating = true
+      this.generatedImages = []
+      try {
+        const res = await axios.post('/api/ai-workbench/generate-image', {
+          mode: 'free',
+          prompt: this.freePrompt,
+          n: this.freeCount,
+          size: this.freeSize,
+        }, { timeout: 180000 })
         if (res.data.success) {
           this.generatedImages = res.data.images || []
           this.showToast(`成功生成 ${this.generatedImages.length} 张图片`, 'success')
@@ -442,9 +540,22 @@ export default {
           this.showToast(res.data.error || '生成失败', 'error')
         }
       } catch (e) {
-        this.showToast('图片生成失败: ' + (e.response?.data?.error || e.message), 'error')
+        this.showToast('生成失败: ' + (e.response?.data?.error || e.message), 'error')
       } finally {
         this.imgGenerating = false
+      }
+    },
+    imgSrc(img) {
+      return img.url || `data:image/png;base64,${img.b64_json}`
+    },
+    downloadImage(img, i) {
+      if (img.b64_json) {
+        const a = document.createElement('a')
+        a.href = `data:image/png;base64,${img.b64_json}`
+        a.download = `ai_image_${Date.now()}_${i + 1}.png`
+        a.click()
+      } else if (img.url) {
+        window.open(img.url, '_blank')
       }
     },
 
@@ -463,144 +574,150 @@ export default {
 <style scoped>
 .workbench { max-width: 1120px; margin: 0 auto; }
 
-/* ===== 顶部 ===== */
+/* ===== 顶部（浅色主题，与全站一致） ===== */
 .wb-header {
   display: flex; justify-content: space-between; align-items: flex-start;
-  padding: 20px 24px; background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-  border-radius: 12px; margin-bottom: 20px;
+  padding: 20px 24px; background: #ffffff;
+  border: 1px solid #e5e7eb; border-radius: 12px; margin-bottom: 20px;
 }
 .wb-title-row { display: flex; flex-direction: column; gap: 4px; }
-.wb-title { font-size: 22px; color: #fff; margin: 0; font-weight: 700; }
-.wb-subtitle { font-size: 12px; color: #8b8fa8; }
+.wb-title { font-size: 22px; color: #1f2937; margin: 0; font-weight: 700; }
+.wb-subtitle { font-size: 12px; color: #6b7280; }
 .wb-actions { display: flex; align-items: center; gap: 10px; }
 .field.inline { display: flex; align-items: center; gap: 6px; }
-.field.inline .lbl { font-size: 12px; color: #8b8fa8; white-space: nowrap; }
+.field.inline .lbl { font-size: 12px; color: #6b7280; white-space: nowrap; }
 .field.inline .ipt { width: 260px; padding: 7px 10px; }
 
-/* ===== Section 通用 ===== */
+/* ===== Section 通用（白卡片） ===== */
 .wb-section {
-  background: #1e1e32; border: 1px solid #2a2a40; border-radius: 12px;
+  background: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px;
   margin-bottom: 16px; overflow: hidden;
 }
 .sec-header {
   display: flex; align-items: center; gap: 10px;
-  padding: 14px 20px; border-bottom: 1px solid #2a2a40;
+  padding: 14px 20px; border-bottom: 1px solid #e5e7eb; background: #f8fafc;
 }
 .sec-num {
   font-size: 14px; font-weight: 800; color: #f59e0b;
   font-family: 'Courier New', monospace;
 }
-.sec-title { font-size: 14px; font-weight: 600; color: #e2e2f0; }
+.sec-title { font-size: 14px; font-weight: 600; color: #1f2937; }
 .sec-icon { font-size: 16px; margin-left: auto; }
 .sec-body { padding: 16px 20px; }
+.model-badge {
+  margin-left: auto; padding: 3px 10px; border-radius: 4px;
+  font-size: 11px; color: #3b82f6; background: rgba(59,130,246,0.1);
+  border: 1px solid rgba(59,130,246,0.2);
+}
 
 /* ===== 输入控件 ===== */
 .ipt {
-  background: #141428; border: 1px solid #2a2a40; color: #e2e2f0;
+  background: #ffffff; border: 1px solid #d1d5db; color: #1f2937;
   padding: 8px 12px; border-radius: 6px; font-size: 13px; outline: none;
-  width: 100%; box-sizing: border-box;
+  width: 100%; box-sizing: border-box; transition: border-color 0.15s;
 }
-.ipt:focus { border-color: #f59e0b; }
+.ipt:focus { border-color: #3b82f6; }
 .ipt.area { resize: vertical; font-family: inherit; min-height: 60px; }
-.lbl { display: block; font-size: 12px; color: #8b8fa8; margin-bottom: 6px; }
+.lbl { display: block; font-size: 12px; color: #6b7280; margin-bottom: 6px; }
 
 /* 按钮 */
 .btn-primary {
-  background: linear-gradient(135deg, #f59e0b, #d97706); border: none;
+  background: #3b82f6; border: none;
   color: #fff; padding: 9px 20px; border-radius: 8px; font-size: 13px;
-  font-weight: 600; cursor: pointer; transition: opacity 0.2s;
+  font-weight: 600; cursor: pointer; transition: background 0.2s;
 }
-.btn-primary:hover { opacity: 0.9; }
+.btn-primary:hover { background: #2563eb; }
 .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-sm {
   padding: 5px 12px; border-radius: 5px; font-size: 12px; cursor: pointer;
-  border: 1px solid #3a3a54; background: transparent; color: #c8c8dc; transition: all 0.2s;
+  border: 1px solid #d1d5db; background: #ffffff; color: #374151; transition: all 0.2s;
+  text-decoration: none; display: inline-block;
 }
-.btn-sm:hover { border-color: #f59e0b; color: #f59e0b; }
+.btn-sm:hover { border-color: #3b82f6; color: #3b82f6; }
+.btn-sm.btn-primary { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+.btn-sm.btn-primary:hover { background: #2563eb; color: #fff; }
 .btn-xs {
   padding: 3px 8px; border-radius: 4px; font-size: 11px; cursor: pointer;
-  border: 1px solid #3a3a54; background: transparent; color: #8b8fa8; white-space: nowrap;
+  border: 1px solid #d1d5db; background: #ffffff; color: #6b7280; white-space: nowrap;
 }
-.btn-xs:hover { border-color: #f59e0b; color: #f59e0b; }
-.btn-fill { background: #f59e0b !important; color: #1a1a2e !important; border-color: #f59e0b !important; font-weight: 600; }
-.btn-outline { border-color: #3a3a54; }
+.btn-xs:hover { border-color: #3b82f6; color: #3b82f6; }
+.btn-fill { background: #3b82f6 !important; color: #fff !important; border-color: #3b82f6 !important; font-weight: 600; }
 .btn-generate {
-  width: 100%; padding: 14px; background: linear-gradient(135deg, #f59e0b, #d97706);
+  width: 100%; padding: 14px; background: #3b82f6;
   border: none; color: #fff; border-radius: 8px; font-size: 16px; font-weight: 700;
-  cursor: pointer; margin-top: 12px; transition: opacity 0.2s;
+  cursor: pointer; margin-top: 12px; transition: background 0.2s;
 }
-.btn-generate:hover { opacity: 0.9; }
+.btn-generate:hover { background: #2563eb; }
 .btn-generate:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* ===== 03 关键词 ===== */
 .kw-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.kw-label { font-size: 14px; font-weight: 600; color: #e2e2f0; }
-.kw-count { font-size: 12px; color: #8b8fa8; }
+.kw-label { font-size: 14px; font-weight: 600; color: #1f2937; }
+.kw-count { font-size: 12px; color: #6b7280; }
 .heat-filters { display: flex; gap: 8px; margin-bottom: 14px; }
 .heat-btn {
   padding: 5px 14px; border-radius: 14px; font-size: 12px; cursor: pointer;
-  border: 1px solid transparent; background: #2a2a40; color: #8b8fa8; transition: all 0.2s;
+  border: 1px solid #e5e7eb; background: #f8fafc; color: #6b7280; transition: all 0.2s;
 }
-.heat-btn.active { border-color: #f59e0b; color: #f59e0b; background: rgba(245,158,11,0.1); }
+.heat-btn.active { border-color: #3b82f6; color: #3b82f6; background: rgba(59,130,246,0.08); }
 .tag-cloud { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .tag {
   padding: 6px 14px; border-radius: 6px; font-size: 13px; cursor: pointer;
-  border: 1px solid #3a3a54; background: #1a1a2e; color: #c8c8dc; transition: all 0.15s;
+  border: 1px solid #e5e7eb; background: #ffffff; color: #374151; transition: all 0.15s;
 }
-.tag:hover { border-color: #6366f1; }
-.tag.selected { border-color: #f59e0b; background: rgba(245,158,11,0.15); color: #f59e0b; }
+.tag:hover { border-color: #3b82f6; color: #3b82f6; }
+.tag.selected { border-color: #3b82f6; background: rgba(59,130,246,0.1); color: #3b82f6; }
 .tag.heat-high { border-left: 3px solid #ef4444; }
 .tag.heat-medium { border-left: 3px solid #f59e0b; }
-.tag.heat-low { border-left: 3px solid #6b7280; }
+.tag.heat-low { border-left: 3px solid #9ca3af; }
 .kw-actions { display: flex; gap: 8px; }
 
 /* ===== 04 产品分析 ===== */
 .analysis-desc { margin-bottom: 16px; }
 .analysis-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
-.col-title { font-size: 12px; font-weight: 700; color: #f59e0b; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px; }
+.col-title { font-size: 12px; font-weight: 700; color: #3b82f6; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px; }
 .col-list { list-style: none; padding: 0; margin: 0; }
-.col-list li { padding: 5px 0; font-size: 13px; color: #c8c8dc; border-bottom: 1px dashed #2a2a40; }
+.col-list li { padding: 5px 0; font-size: 13px; color: #374151; border-bottom: 1px dashed #e5e7eb; }
 .style-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .style-tag {
   padding: 4px 10px; border-radius: 4px; font-size: 11px;
-  background: #2a2a40; color: #8b8fa8; border: 1px solid #3a3a54;
+  background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0;
 }
 
 /* ===== 05 场景识别 ===== */
 .scenes-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
 .scene-card {
-  background: #16162a; border: 1px solid #2a2a40; border-radius: 8px;
+  background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px;
   padding: 14px; transition: border-color 0.2s;
 }
 .scene-card:hover { border-color: #3b82f6; }
-.scene-name { font-size: 14px; font-weight: 600; color: #e2e2f0; margin-bottom: 6px; }
-.scene-desc { font-size: 11px; color: #8b8fa8; line-height: 1.5; margin-bottom: 8px; }
+.scene-name { font-size: 14px; font-weight: 600; color: #1f2937; margin-bottom: 8px; }
 .scene-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 .scene-tag {
   padding: 3px 8px; border-radius: 4px; font-size: 11px;
-  background: #1e1e32; color: #6366f1; border: 1px solid #313149;
+  background: rgba(59,130,246,0.08); color: #3b82f6; border: 1px solid rgba(59,130,246,0.15);
 }
 .prompt-box { margin-top: 12px; }
 
 /* ===== 06 营销文案 ===== */
 .cw-input-row { display: flex; gap: 8px; margin-bottom: 6px; }
 .cw-input { flex: 1; }
-.cw-hint { font-size: 11px; color: #6b7280; margin-bottom: 14px; }
+.cw-hint { font-size: 11px; color: #9ca3af; margin-bottom: 14px; }
 .cw-block { margin-bottom: 16px; }
-.cw-block-title { font-size: 13px; font-weight: 600; color: #f59e0b; margin-bottom: 8px; }
+.cw-block-title { font-size: 13px; font-weight: 600; color: #374151; margin-bottom: 8px; }
 .cw-lang-row { display: flex; flex-direction: column; gap: 8px; }
 .cw-lang-item {
   display: flex; align-items: center; gap: 8px; padding: 10px 12px;
-  background: #16162a; border: 1px solid #2a2a40; border-radius: 6px;
+  background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 6px;
 }
-.ru-item { border-color: rgba(34,197,94,0.3); }
+.ru-item { border-color: rgba(34,197,94,0.35); }
 .lang-tag {
   padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; flex-shrink: 0;
 }
-.lang-tag.cn { background: rgba(239,68,68,0.2); color: #ef4444; }
-.lang-tag.en { background: rgba(59,130,246,0.2); color: #3b82f6; }
-.lang-tag.ru { background: rgba(34,197,94,0.2); color: #22c55e; }
-.cw-text { font-size: 12px; color: #c8c8dc; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lang-tag.cn { background: rgba(239,68,68,0.1); color: #ef4444; }
+.lang-tag.en { background: rgba(59,130,246,0.1); color: #3b82f6; }
+.lang-tag.ru { background: rgba(34,197,94,0.1); color: #16a34a; }
+.cw-text { font-size: 12px; color: #374151; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cw-text.pre { white-space: pre-wrap; overflow: auto; max-height: 120px; line-height: 1.6; }
 .desc-row .cw-lang-item { align-items: flex-start; }
 .desc-row .cw-text.pre { flex: 1; min-height: 50px; }
@@ -610,67 +727,79 @@ export default {
 .tags-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .hot-tag {
   padding: 5px 12px; border-radius: 5px; font-size: 12px;
-  background: rgba(34,197,94,0.08); color: #22c55e; border: 1px solid rgba(34,197,94,0.25);
+  background: rgba(34,197,94,0.06); color: #16a34a; border: 1px solid rgba(34,197,94,0.25);
 }
 .tags-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.tag-count { font-size: 12px; color: #6b7280; }
 
 /* ===== 08 图片生成 ===== */
-.img-model-row { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-.model-btn {
-  padding: 6px 18px; border-radius: 6px; font-size: 13px; cursor: pointer;
-  border: 1px solid #f59e0b; background: rgba(245,158,11,0.1); color: #f59e0b; font-weight: 600;
+.mode-tabs { display: flex; gap: 10px; margin-bottom: 16px; }
+.mode-tab {
+  flex: 1; padding: 12px 16px; border-radius: 8px; cursor: pointer; text-align: left;
+  border: 1px solid #e5e7eb; background: #f8fafc; color: #374151;
+  font-size: 14px; font-weight: 600; display: flex; flex-direction: column; gap: 3px;
+  transition: all 0.15s;
 }
-.model-btn.active { background: #f59e0b; color: #1a1a2e; }
-.img-options { display: flex; gap: 24px; margin-bottom: 14px; }
-.opt-group { display: flex; flex-direction: column; gap: 6px; }
+.mode-tab:hover { border-color: #93c5fd; }
+.mode-tab.active { border-color: #3b82f6; background: rgba(59,130,246,0.06); color: #1d4ed8; }
+.mode-sub { font-size: 11px; font-weight: 400; color: #6b7280; }
+.mode-tab.active .mode-sub { color: #3b82f6; }
+
+.gen-notice {
+  padding: 10px 14px; border-radius: 8px; margin-bottom: 14px;
+  background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 13px;
+}
+.style-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+.style-card {
+  padding: 10px 14px; border-radius: 8px; cursor: pointer; text-align: left;
+  border: 1px solid #e5e7eb; background: #ffffff; transition: all 0.15s;
+}
+.style-card:hover { border-color: #93c5fd; }
+.style-card.active { border-color: #3b82f6; background: rgba(59,130,246,0.06); }
+.style-card.active .style-name { color: #1d4ed8; }
+.style-name { font-size: 13px; color: #374151; }
+
+.opt-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.free-options { display: flex; gap: 32px; }
 .size-btns, .count-btns { display: flex; gap: 6px; }
 .size-btn, .count-btn {
   padding: 6px 12px; border-radius: 5px; font-size: 12px; cursor: pointer;
-  border: 1px solid #3a3a54; background: #1a1a2e; color: #8b8fa8; transition: all 0.15s;
+  border: 1px solid #e5e7eb; background: #ffffff; color: #6b7280; transition: all 0.15s;
 }
-.size-btn.active, .count-btn.active { border-color: #f59e0b; color: #f59e0b; background: rgba(245,158,11,0.1); }
-.watermark-toggle { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-.watermark-toggle .hint { font-size: 11px; color: #6b7280; }
-.switch { position: relative; width: 40px; height: 22px; }
-.switch input { opacity: 0; width: 0; height: 0; }
-.slider {
-  position: absolute; inset: 0; background: #3a3a54; border-radius: 22px; cursor: pointer; transition: 0.2s;
-}
-.slider::before {
-  content: ''; position: absolute; height: 16px; width: 16px; left: 3px; bottom: 3px;
-  background: #fff; border-radius: 50%; transition: 0.2s;
-}
-.switch input:checked + .slider { background: #f59e0b; }
-.switch input:checked + .slider::before { transform: translateX(18px); }
+.size-btn:hover, .count-btn:hover { border-color: #93c5fd; color: #3b82f6; }
+.size-btn.active, .count-btn.active { border-color: #3b82f6; color: #3b82f6; background: rgba(59,130,246,0.08); }
 
 .img-results {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 12px; margin-top: 16px;
 }
 .img-result-card {
-  background: #16162a; border: 1px solid #2a2a40; border-radius: 8px; overflow: hidden;
+  background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; overflow: hidden;
 }
-.img-result-card img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+.img-result-card img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: #e5e7eb; }
 .img-meta {
-  display: flex; justify-content: space-between; padding: 6px 10px;
-  font-size: 11px; color: #8b8fa8;
+  display: flex; justify-content: space-between; align-items: center; padding: 6px 10px;
+  font-size: 11px; color: #6b7280;
 }
-.img-meta a { color: #3b82f6; text-decoration: none; }
+.img-ops { display: flex; gap: 6px; align-items: center; }
+.img-link { color: #3b82f6; text-decoration: none; font-size: 11px; }
+.img-link:hover { text-decoration: underline; }
+.result-actions { margin-top: 12px; display: flex; justify-content: center; }
 
 /* ===== 空状态 & Toast ===== */
 .empty-hint {
-  text-align: center; padding: 30px; color: #6b7280; font-size: 13px;
-  background: #16162a; border-radius: 8px; border: 1px dashed #2a2a40;
+  text-align: center; padding: 30px; color: #9ca3af; font-size: 13px;
+  background: #f8fafc; border-radius: 8px; border: 1px dashed #e5e7eb;
 }
 .toast {
   position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%);
   padding: 10px 24px; border-radius: 8px; font-size: 13px; z-index: 200;
-  animation: fadeIn 0.3s ease;
+  animation: fadeIn 0.3s ease; box-shadow: 0 4px 16px rgba(0,0,0,0.12);
 }
-.toast.success { background: rgba(34,197,94,0.92); color: #fff; }
-.toast.error { background: rgba(239,68,68,0.92); color: #fff; }
-.toast.warning { background: rgba(245,158,11,0.92); color: #1a1a2e; }
-.toast.info { background: rgba(59,130,246,0.92); color: #fff; }
+.toast.success { background: rgba(34,197,94,0.95); color: #fff; }
+.toast.error { background: rgba(239,68,68,0.95); color: #fff; }
+.toast.warning { background: rgba(245,158,11,0.95); color: #fff; }
+.toast.info { background: rgba(59,130,246,0.95); color: #fff; }
 @keyframes fadeIn { from { opacity: 0; transform: translateX(-50%) translateY(10px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
 
 .spin { display: inline-block; animation: spin 1s linear infinite; margin-right: 4px; }
@@ -680,6 +809,8 @@ export default {
 @media (max-width: 900px) {
   .analysis-grid { grid-template-columns: 1fr; }
   .scenes-grid { grid-template-columns: 1fr; }
+  .style-grid { grid-template-columns: repeat(2, 1fr); }
   .wb-header { flex-direction: column; gap: 12px; }
+  .free-options { flex-direction: column; gap: 14px; }
 }
 </style>

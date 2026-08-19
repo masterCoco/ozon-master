@@ -649,82 +649,19 @@ async def auto_pipeline(product_id: int) -> dict:
 async def _auto_generate_images(product, db) -> dict:
     """自动为商品生成一组 listing 图片（图片不足时触发）
 
-    使用 Opus (koozhan.com) gpt-image-2 文生图（仅支持 text-to-image）；
-    生成后上传 OSS，更新 product.images。不再依赖 apimart.ai。
+    委托 app/services/image_gen.py 统一生图服务（Opus gpt-image-2 文生图
+    → OSS 上传 → 落库 product.images），与其他生图入口共用同一条链路。
     """
-    from app.services.opus_client import get_opus_client, b64_to_bytes, detect_image_content_type
-    from app.services.oss_uploader import OSSUploader
+    from app.services import image_gen
 
-    settings_dict = {s.key: s.value for s in db.query(Settings).all()}
-
-    # Opus 客户端（默认使用 koozhan 中转站配置）
-    client = get_opus_client()
-
-    title_ru = product.title_ru or product.title_cn or "product"
-
-    # 5 个角色提示词（白底电商图，覆盖主图/细节/场景/包装/卖点）
-    role_prompts = [
-        f"Professional e-commerce product photo, pure white background, centered, studio lighting, {title_ru}",
-        f"Close-up detail shot of {title_ru}, white background, show material and craftsmanship",
-        f"{title_ru} in a real-life usage scene, natural lighting, lifestyle photography",
-        f"Product packaging and set of {title_ru}, flat lay on white background, e-commerce style",
-        f"Feature highlight of {title_ru}, clean background, professional product photography",
-    ]
-
-    async def _gen_one(prompt):
-        try:
-            imgs = await client.generate_image(prompt=prompt, model="gpt-image-2", n=1, size="1024x1024")
-            if imgs:
-                img = imgs[0]
-                return img.get("url") or img.get("b64_json")
-        except Exception as e:
-            print(f"[_auto_generate_images] 生成失败: {e}")
-        return None
-
-    # 并行生成（Opus 文生图）
-    raw_images = await asyncio.gather(*[_gen_one(p) for p in role_prompts])
-
-    # 上传到 OSS
-    oss_key_id = (settings_dict.get("oss_access_key_id") or "").strip()
-    oss_key_secret = (settings_dict.get("oss_access_key_secret") or "").strip()
-    oss_bucket = (settings_dict.get("oss_bucket_name") or "").strip()
-    oss_endpoint = (settings_dict.get("oss_endpoint") or "").strip()
-
-    new_urls = []
-    if all([oss_key_id, oss_key_secret, oss_bucket, oss_endpoint]):
-        uploader = OSSUploader(oss_key_id, oss_key_secret, oss_bucket, oss_endpoint)
-
-        for idx, img in enumerate(raw_images):
-            if not img:
-                continue
-            try:
-                if img.startswith("http"):
-                    new_urls.append(img)
-                else:
-                    img_bytes = b64_to_bytes(img)
-                    content_type = detect_image_content_type(img_bytes)
-                    ext = "png" if content_type == "image/png" else "jpg"
-                    object_key = f"generated/{product.id}/{idx}.{ext}"
-                    result = uploader.upload_image(img_bytes, object_key)
-                    if result.get("success"):
-                        new_urls.append(result["url"])
-            except Exception as e:
-                print(f"[_auto_generate_images] 上传失败 {idx}: {e}")
-    else:
-        # 没有 OSS，仅保留可长期访问的 URL（b64 无法持久化）
-        for img in raw_images:
-            if img and img.startswith("http"):
-                new_urls.append(img)
-
-    if new_urls:
-        # 合并原有图片 + 生成图片（去重）
-        existing = product.images or []
-        merged = list(existing) + [u for u in new_urls if u not in existing]
-        product.images = merged[:10]
-        db.commit()
-
+    result = await image_gen.generate_for_product(
+        db,
+        product_id=product.id,
+        style_key="white_bg",
+        n_images=5,
+    )
     return {
-        "success": len(new_urls) > 0,
-        "generated": len(new_urls),
-        "total_images": len(product.images or []),
+        "success": bool(result.get("success")),
+        "generated": result.get("generated", 0),
+        "total_images": result.get("total_images", len(product.images or [])),
     }

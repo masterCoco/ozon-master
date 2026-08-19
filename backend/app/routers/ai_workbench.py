@@ -63,11 +63,24 @@ class TagsRequest(BaseModel):
 
 
 class GenerateImageRequest(BaseModel):
+    """统一生图请求（委托 app/services/image_gen.py 唯一生图服务）
+
+    mode:
+    - "listing": 为商品生成 listing 组图（需 product_id），OSS 上传 + 落库 product.images
+    - "free":    自由文生图（需 prompt），仅返回生成结果，不落库
+    """
+    mode: str = "listing"
+    # listing 模式
+    product_id: Optional[int] = None
+    style_preset: str = "white_bg"
+    custom_prompt: str = ""
+    custom_prompts: Optional[List[str]] = None
+    n_images: int = 5
+    sku_id: Optional[str] = None
+    # free 模式
     prompt: str = ""
-    model: str = "gpt-image-2"
     n: int = 1
     size: str = "1024x1024"
-    quality: str = "standard"
 
 
 # ============================================================
@@ -85,12 +98,9 @@ def _load_opus_config(db: Session) -> dict:
 
 
 def _get_opus_client(db: Session):
-    """获取 Opus 客户端实例"""
-    from app.services.opus_client import get_opus_client, DEFAULT_API_KEY, DEFAULT_BASE_URL
-    cfg = _load_opus_config(db)
-    api_key = cfg.get("opus_api_key") or DEFAULT_API_KEY
-    base_url = cfg.get("opus_base_url") or DEFAULT_BASE_URL
-    return get_opus_client(api_key=api_key, base_url=base_url)
+    """获取 Opus 客户端实例（统一走 image_gen 的配置逻辑）"""
+    from app.services.image_gen import get_opus_from_db
+    return get_opus_from_db(db)
 
 
 def _resolve_product(req, db: Session) -> tuple:
@@ -220,26 +230,28 @@ async def ai_tags(req: TagsRequest, db: Session = Depends(get_db)):
 
 @router.post("/generate-image")
 async def generate_image(req: GenerateImageRequest, db: Session = Depends(get_db)):
-    """图片生成 (GPT Image 2 等)"""
-    client = _get_opus_client(db)
+    """统一图片生成（Opus gpt-image-2 文生图）
 
-    if not req.prompt.strip():
-        return {"success": False, "error": "prompt 不能为空"}
+    两种模式（全系统生图统一委托 app/services/image_gen.py）:
+    - mode=listing: 为商品生成 listing 组图 → OSS → 落库 product.images（与商品库画廊同一条链路）
+    - mode=free:    自由文生图, 返回原始结果（url/b64_json）, 不落库
+    """
+    from app.services import image_gen
 
-    try:
-        images = await client.generate_image(
-            prompt=req.prompt,
-            model=req.model,
-            n=req.n,
-            size=req.size,
-            quality=req.quality,
+    if req.mode == "free":
+        return await image_gen.generate_raw(
+            db, prompt=req.prompt, n=req.n, size=req.size,
         )
-        return {
-            "success": len(images) > 0,
-            "model": req.model,
-            "count": len(images),
-            "images": images,
-        }
-    except Exception as e:
-        logger.error(f"图片生成失败: {e}")
-        return {"success": False, "error": str(e)[:300]}
+
+    # listing 模式（默认）
+    if not req.product_id:
+        return {"success": False, "error": "listing 模式需要 product_id"}
+    return await image_gen.generate_for_product(
+        db,
+        product_id=req.product_id,
+        style_key=req.style_preset,
+        custom_prompt=req.custom_prompt,
+        custom_prompts=req.custom_prompts,
+        n_images=req.n_images,
+        sku_id=req.sku_id,
+    )

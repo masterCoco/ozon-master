@@ -153,8 +153,7 @@
           <div v-for="(img, i) in parseImages(galleryProduct.images)" :key="i" class="gallery-item"
                v-show="galleryFilter === 'all' || (galleryFilter === 'ai' && isAi(img)) || (galleryFilter === 'collected' && !isAi(img))"
                :class="{ just: justGenerated.includes(imgUrl(img)) }">
-            <img :src="imgUrl(img)" referrerpolicy="no-referrer" @click="selectReference(i)" :class="{ selected: selectedRefs.includes(i) }" />
-            <span class="gallery-tag" v-if="selectedRefs.includes(i)">参考图</span>
+            <img :src="imgUrl(img)" referrerpolicy="no-referrer" />
             <span class="source-badge" :class="isAi(img) ? 'ai' : 'collected'">{{ imgSourceLabel(img) }}</span>
             <div class="link-row">
               <span class="link-text" :title="imgUrl(img)">{{ shortUrl(imgUrl(img)) }}</span>
@@ -162,10 +161,10 @@
             </div>
           </div>
         </div>
-        <!-- 风格选择 + 生成 -->
-        <div class="gallery-bottom" v-if="selectedRefs.length">
+        <!-- 风格选择 + 生成（Opus 文生图，无需参考图） -->
+        <div class="gallery-bottom">
           <div class="style-section">
-            <div class="style-label">选择图片风格</div>
+            <div class="style-label">选择图片风格（AI 文生图 · 按电商角色生成）</div>
             <div class="style-grid">
               <div v-for="s in stylePresets" :key="s.key"
                    :class="['style-card', { active: selectedStyle === s.key }]"
@@ -175,11 +174,10 @@
             </div>
           </div>
           <div class="gallery-actions">
-            <span>已选 {{ selectedRefs.length }} 张参考图 · 风格：{{ currentStyleName }}</span>
+            <span>风格：{{ currentStyleName }} · 生成 5 张（主图/细节/场景/卖点/包装）</span>
             <button @click="generateListing" :disabled="generating" class="btn-generate">
               {{ generating ? '生成中…' : '生成 Listing 图' }}
             </button>
-            <button @click="selectedRefs = []" class="btn-cancel">取消选择</button>
           </div>
         </div>
       </div>
@@ -350,7 +348,6 @@ export default {
       pipelineLoading: null,
       highlightId: null,
       galleryProduct: null,
-      selectedRefs: [],
       generating: false,
       generatingImage: null,   // 正在生图的商品ID
       // 富内容预览
@@ -481,7 +478,6 @@ export default {
     },
     openGallery(p) {
       this.galleryProduct = p
-      this.selectedRefs = []
     },
     parseImages(images) {
       if (!images) return []
@@ -535,24 +531,12 @@ export default {
         setTimeout(() => { this.justGenerated = [] }, 4000)
       }
     },
-    selectReference(idx) {
-      const i = this.selectedRefs.indexOf(idx)
-      if (i >= 0) this.selectedRefs.splice(i, 1)
-      else if (this.selectedRefs.length < 2) this.selectedRefs.push(idx)
-      else this.selectedRefs = [idx]
-    },
     async generateListing() {
-      if (!this.galleryProduct || !this.selectedRefs.length) return
+      if (!this.galleryProduct) return
       this.generating = true
       try {
-        const imgs = this.parseImages(this.galleryProduct.images)
-        const refUrls = this.selectedRefs.map(i => {
-          const img = imgs[i]
-          return typeof img === 'string' ? img: (img.url || img.src || '')
-        })
         const res = await axios.post('/api/images/generate-listing-v2', {
           product_id: this.galleryProduct.id,
-          reference_urls: refUrls,
           style_preset: this.selectedStyle,
         }, { timeout: 180000 })
         if (res.data.success) {
@@ -574,7 +558,6 @@ export default {
       try {
         const res = await axios.post('/api/images/generate-listing-v2', {
           product_id: p.id,
-          reference_urls: [],
           style_preset: 'white_bg',
         }, { timeout: 180000 })
         if (res.data.success) {
@@ -1429,21 +1412,10 @@ export default {
   cursor: pointer; border: 2.5px solid transparent; 
   transition: all 0.25s ease;
 }
-.gallery-item img:hover { 
-  border-color: #93c5fd; 
+.gallery-item img:hover {
+  border-color: #93c5fd;
   transform: scale(1.02);
   box-shadow: 0 4px 16px rgba(59,130,246,0.15);
-}
-.gallery-item img.selected {
-  border-color: #3b82f6; 
-  box-shadow: 0 0 0 3px rgba(59,130,246,0.15), 0 4px 16px rgba(59,130,246,0.2);
-}
-.gallery-tag {
-  position: absolute; top: 8px; right: 8px;
-  background: linear-gradient(135deg, #3b82f6, #2563eb); 
-  color: white; font-size: 10px; padding: 3px 8px;
-  border-radius: 6px; font-weight: 600;
-  box-shadow: 0 2px 6px rgba(59,130,246,0.3);
 }
 .gallery-filter {
   display: flex; gap: 6px; padding: 12px 24px 0;

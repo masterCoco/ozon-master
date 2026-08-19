@@ -1,7 +1,12 @@
 # PRD: 图片展示与 AI Listing 图生成增强
 
-> 版本: v1.0 | 作者: 许清楚(PM) | 日期: 2026-08-04
+> 版本: v1.1 | 作者: 许清楚(PM) | 日期: 2026-08-04（2026-08-19 修订）
 > 需求来源: 大B哥
+>
+> ⚠️ **实现状态（2026-08-19）**：本文档写于 apimart 图生图时代。当前系统已**彻底去 apimart**，
+> 生图统一走 **Opus (koozhan.com) `gpt-image-2` 纯文生图**（仅支持文生图，不支持参考图/图生图）。
+> 文中涉及 nano-banana-ext / 参考图 / apimart 的描述为**历史设计**，以 `backend/app/routers/images.py`
+> 与 `backend/app/services/opus_client.py` 的现状为准。参考图能力待 Opus 支持图生图后可再评估恢复。
 
 ---
 
@@ -629,7 +634,7 @@ CREATE TABLE image_generation_records (
   "images": [
     {
       "role": "hero",
-      "url": "https://apimart-cdn.example.com/gen-xxx.png",
+      "url": "https://oss.example.com/listing/gen-xxx.png",
       "prompt": "Professional e-commerce product hero shot of ...",
       "model": "nano-banana-ext",
       "used_reference": true,
@@ -637,7 +642,7 @@ CREATE TABLE image_generation_records (
     },
     {
       "role": "feature",
-      "url": "https://apimart-cdn.example.com/gen-yyy.png",
+      "url": "https://oss.example.com/listing/gen-yyy.png",
       "prompt": "Feature highlight illustration for ...",
       "model": "gpt-image-2",
       "used_reference": false,
@@ -687,12 +692,12 @@ CREATE TABLE image_generation_records (
 | 采集图片为空(0张) | 图库显示"未采集到图片"空状态；"生成 Listing 图"按钮禁用，提示"请先采集商品图片" |
 | 采集图片只有 1 张 | 可选为参考图；提示"建议选择商品主体清晰的图片作为参考" |
 | 参考图 URL 失效(403/404) | 生成前预检参考图可达性；不可达时提示"参考图无法访问，请重新选择" |
-| nano-banana-ext 全部失败 | 返回错误 + 建议检查 apimart API key 余额 |
+| 生成全部失败 | 返回错误 + 建议检查 Opus API Key 余额（koozhan.com） |
 | 部分图生成成功，部分失败 | 返回部分成功结果，失败图显示"生成失败 - [重试]"按钮 |
 | OSS 未配置 | "上传到OSS"按钮禁用，提示"请先在设置中配置阿里 OSS" |
 | 网络超时(>5分钟) | 前端显示"生成超时，请重试"；后端任务超时自动取消 |
 | 用户切换页面/关闭抽屉 | 生成任务在后台继续，完成后通过通知提示用户 |
-| 生成结果含 NSFW 内容 | apimart 模型自带安全过滤；如返回错误，提示"内容安全检查未通过，请调整 prompt" |
+| 生成结果含 NSFW 内容 | Opus 模型侧安全过滤；如返回错误，提示"内容安全检查未通过，请调整 prompt" |
 
 ---
 
