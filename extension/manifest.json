@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Ozon 采集助手",
+  "version": "2.0.0",
+  "description": "在 1688 商品页一键采集完整信息到 Ozon 运营工具，自动补全俄语属性",
+  "permissions": ["activeTab", "storage", "scripting", "sidePanel"],
+  "host_permissions": [
+    "https://detail.1688.com/*",
+    "https://s.1688.com/*",
+    "https://www.1688.com/*",
+    "http://localhost:8000/*",
+    "http://127.0.0.1:8000/*"
+  ],
+  "action": {
+    "default_title": "Ozon 采集助手"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://detail.1688.com/offer/*"],
+      "js": ["content/extractors.js", "content/detail.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://s.1688.com/*", "https://www.1688.com/market/*"],
+      "js": ["content/extractors.js", "content/search.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
