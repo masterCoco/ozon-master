@@ -99,14 +99,18 @@
       </div>
       <div class="sec-body">
         <div class="scenes-grid" v-if="scenes.scenes">
-          <div class="scene-card" v-for="(scene, i) in scenes.scenes" :key="i">
-            <div class="scene-name">{{ scene.name }}</div>
+          <div class="scene-card" v-for="(scene, i) in scenes.scenes" :key="i"
+               :class="{ active: selectedScene === i }" @click="selectScene(i)">
+            <div class="scene-head">
+              <div class="scene-name">{{ scene.name }}</div>
+              <span class="scene-pick">{{ selectedScene === i ? '✓ 已选' : '选用' }}</span>
+            </div>
             <div class="scene-tags">
               <span v-for="(tag, j) in scene.tags" :key="j" class="scene-tag">{{ tag }}</span>
             </div>
           </div>
         </div>
-        <div v-else class="empty-hint">等待场景识别...</div>
+        <div v-else class="empty-hint">等待场景识别...（先选商品点「一键生成全部」，或上传参考图做智能分析）</div>
 
         <div class="prompt-box">
           <label class="lbl">生成描述 (Prompt) — 供「自由创作」生图使用</label>
@@ -180,6 +184,80 @@
         <span class="model-badge">Opus · gpt-image-2 文生图</span>
       </div>
       <div class="sec-body">
+        <!-- ===== 智能图片分析（Vision 多模态，看图产出提示词） ===== -->
+        <div class="analyze-block">
+          <div class="analyze-block-head">
+            <span class="analyze-title">🧠 智能图片分析</span>
+            <span class="analyze-sub">上传参考图，AI 看图提炼卖点并生成生图 Prompt</span>
+          </div>
+
+          <!-- 参考图上传 -->
+          <div class="ref-upload">
+            <label class="ref-pick">
+              <input type="file" accept="image/*" multiple :disabled="analyzing"
+                     @change="onAnalyzeFiles" hidden />
+              <span class="ref-pick-btn">+ 上传参考图（≤5 张）</span>
+            </label>
+            <div class="ref-thumbs" v-if="analyzeImages.length">
+              <div class="ref-thumb" v-for="(img, i) in analyzeImages" :key="i">
+                <img :src="img" />
+                <button class="ref-del" @click="removeAnalyzeImg(i)" :disabled="analyzing">×</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 分析接口 + 种子关键词 -->
+          <div class="analyze-opts">
+            <div class="opt-group">
+              <span class="lbl">分析接口</span>
+              <div class="iface-btns">
+                <button :class="['iface-btn', { active: analyzeInterface === 'default' }]"
+                        @click="analyzeInterface = 'default'">系统默认（视觉模型）</button>
+                <button :class="['iface-btn', { active: analyzeInterface === 'opus' }]"
+                        @click="analyzeInterface = 'opus'">Opus 深度分析</button>
+              </div>
+            </div>
+            <div class="opt-group grow">
+              <span class="lbl">种子关键词（可选，引导方向）</span>
+              <input v-model="seedKeywords" class="ipt" placeholder="如：焊接 耐磨 工业风" :disabled="analyzing" />
+            </div>
+          </div>
+
+          <button class="btn-generate analyze-btn" @click="runImageAnalysis"
+                  :disabled="analyzing || !analyzeImages.length">
+            <span v-if="analyzing" class="spin">⟳</span>
+            {{ analyzing ? 'AI 分析中…' : 'AI 智能分析产品' }}
+          </button>
+
+          <!-- 分析结果 -->
+          <div class="analyze-result" v-if="imageAnalysis">
+            <div class="ar-cols">
+              <div class="ar-col" v-if="imageAnalysis.features?.length">
+                <div class="ar-title">主要特征</div>
+                <ul><li v-for="(f, i) in imageAnalysis.features" :key="i">{{ f }}</li></ul>
+              </div>
+              <div class="ar-col" v-if="imageAnalysis.target_audience?.length">
+                <div class="ar-title">目标人群</div>
+                <ul><li v-for="(a, i) in imageAnalysis.target_audience" :key="i">{{ a }}</li></ul>
+              </div>
+              <div class="ar-col" v-if="imageAnalysis.style_tags?.length">
+                <div class="ar-title">风格标签</div>
+                <div class="ar-tags">
+                  <span v-for="(t, i) in imageAnalysis.style_tags" :key="i" class="ar-tag">{{ t }}</span>
+                </div>
+              </div>
+            </div>
+            <div class="ar-prompt" v-if="imageAnalysis.seed_prompt">
+              <div class="ar-title">生成 Prompt（供生图使用）</div>
+              <textarea class="ipt area" rows="2" readonly :value="imageAnalysis.seed_prompt"></textarea>
+              <button class="btn-sm btn-primary" @click="useAnalysisPrompt">填入自由创作 Prompt →</button>
+            </div>
+            <p class="ar-model" v-if="imageAnalysis.model">
+              分析模型：{{ imageAnalysis.model }}（参考图已转化为生图 Prompt，实现图→生图驱动）
+            </p>
+          </div>
+        </div>
+
         <!-- 模式切换 -->
         <div class="mode-tabs">
           <button :class="['mode-tab', { active: imgMode === 'listing' }]" @click="imgMode = 'listing'">
@@ -208,6 +286,7 @@
               <button v-for="n in [3, 5, 8]" :key="n" :class="['count-btn', { active: imgCount === n }]" @click="imgCount = n">{{ n }} 张</button>
             </div>
           </div>
+          <p class="gen-note">当前 Opus 纯文生图：基于商品标题 + 风格生成，采集图作为灵感参考（参考图直传能力待 Opus 支持图生图后启用）。</p>
           <button class="btn-generate" @click="generateListingImages" :disabled="imgGenerating || !selectedPid">
             <span v-if="imgGenerating" class="spin">⟳</span>
             {{ imgGenerating ? '生成中（约 30~60 秒）...' : '生成并存入商品图库' }}
@@ -253,8 +332,9 @@
             </div>
           </div>
         </div>
-        <div class="result-actions" v-if="imgMode === 'listing' && generatedImages.length">
-          <router-link to="/products" class="btn-sm btn-outline">前往商品库查看图库</router-link>
+        <div class="result-actions" v-if="generatedImages.length && selectedPid">
+          <router-link to="/products" class="btn-sm btn-outline">查看商品库图库</router-link>
+          <router-link v-if="selectedPid" :to="'/listing?product_id=' + selectedPid" class="btn-sm btn-primary">去上架审核 →</router-link>
         </div>
       </div>
     </section>
@@ -290,6 +370,7 @@ export default {
       productDescription: '',
       // 05 场景识别
       scenes: {},
+      selectedScene: null,
       masterPrompt: '',
       // 06 营销文案
       copywriting: {},
@@ -318,6 +399,12 @@ export default {
       ],
       imgGenerating: false,
       generatedImages: [],
+      // 08-1 智能图片分析（Vision → 生图提示词）
+      analyzeImages: [],        // 参考图 base64 列表（≤5）
+      analyzeInterface: 'default',  // default | opus
+      seedKeywords: '',
+      analyzing: false,
+      imageAnalysis: null,      // {features, target_audience, style_tags, seed_prompt, description}
       // Toast
       toast: { show: false, message: '', type: 'success' },
     }
@@ -421,16 +508,31 @@ export default {
         }
       } catch (e) { console.error('分析失败:', e) }
     },
-    async fetchScenes() {
+    async fetchScenes(overrideDesc) {
+      const payload = { product_id: this.selectedPid, title: '', desc: this.productDescription }
+      // 图片分析联动：用图分析结果覆盖 desc，且不走商品库真实数据，确保场景基于"图"生成
+      if (overrideDesc !== undefined) {
+        payload.product_id = null
+        payload.desc = overrideDesc
+      }
       try {
-        const res = await axios.post('/api/ai-workbench/scenes', {
-          product_id: this.selectedPid, title: '', desc: this.productDescription,
-        })
+        const res = await axios.post('/api/ai-workbench/scenes', payload)
         if (res.data.success) {
           this.scenes = res.data
           this.masterPrompt = res.data.master_prompt || ''
+          this.selectedScene = null
         }
-      } catch (e) { console.error('场景识别失败:', e) }
+      } catch (e) { console.error('场景识别失败:', e); this.showToast('场景识别失败', 'error') }
+    },
+    selectScene(i) {
+      const scene = this.scenes.scenes && this.scenes.scenes[i]
+      if (!scene) return
+      this.selectedScene = i
+      if (scene.prompt) {
+        this.freePrompt = scene.prompt
+        this.imgMode = 'free'
+        this.showToast(`已选用「${scene.name}」场景 Prompt`, 'success')
+      }
     },
     async fetchCopywriting() {
       try {
@@ -532,6 +634,7 @@ export default {
           prompt: this.freePrompt,
           n: this.freeCount,
           size: this.freeSize,
+          product_id: this.selectedPid,
         }, { timeout: 180000 })
         if (res.data.success) {
           this.generatedImages = res.data.images || []
@@ -557,6 +660,66 @@ export default {
       } else if (img.url) {
         window.open(img.url, '_blank')
       }
+    },
+
+    // ---- 智能图片分析 ----
+    onAnalyzeFiles(e) {
+      const files = Array.from(e.target.files || [])
+      for (const f of files) {
+        if (this.analyzeImages.length >= 5) { this.showToast('最多 5 张参考图', 'warning'); break }
+        if (f.size > 5 * 1024 * 1024) { this.showToast(`「${f.name}」超过 5MB，已跳过`, 'warning'); continue }
+        const reader = new FileReader()
+        reader.onload = () => {
+          if (this.analyzeImages.length < 5) this.analyzeImages.push(reader.result)
+        }
+        reader.readAsDataURL(f)
+      }
+      e.target.value = ''
+    },
+    removeAnalyzeImg(i) {
+      this.analyzeImages.splice(i, 1)
+      if (!this.analyzeImages.length) this.imageAnalysis = null
+    },
+    async runImageAnalysis() {
+      if (!this.analyzeImages.length) return
+      this.analyzing = true
+      this.imageAnalysis = null
+      try {
+        const res = await axios.post('/api/images/analyze', {
+          images: this.analyzeImages.map(b64 => ({ b64_json: b64 })),
+          seed_keywords: this.seedKeywords,
+          interface: this.analyzeInterface,
+        }, { timeout: 120000 })
+        if (res.data.success) {
+          this.imageAnalysis = res.data
+          this.showToast('图片分析完成，正在匹配拍摄场景…', 'success')
+          // 联动场景识别：把图片分析出的卖点/风格作为 desc，生成基于"图"的场景方案
+          // 拼装场景识别描述: 图片分析出的卖点/风格/人群 + 卖家种子词
+          const descParts = [
+            res.data.description || '',
+            ...(res.data.style_tags || []).map(t => `风格标签: ${t}`),
+            ...(res.data.target_audience || []).map(a => `目标人群: ${a}`),
+          ]
+          // 贴种子词: 让场景识别更贴近卖家指定的热搜方向
+          if (this.seedKeywords.trim()) {
+            descParts.push(`种子关键词(卖家指定方向): ${this.seedKeywords.trim()}`)
+          }
+          const sceneDesc = descParts.filter(Boolean).join('\n')
+          this.fetchScenes(sceneDesc)
+        } else {
+          this.showToast(res.data.error || '分析失败', 'error')
+        }
+      } catch (err) {
+        this.showToast('分析失败: ' + (err.response?.data?.error || err.message), 'error')
+      } finally {
+        this.analyzing = false
+      }
+    },
+    useAnalysisPrompt() {
+      if (!this.imageAnalysis?.seed_prompt) return
+      this.freePrompt = this.imageAnalysis.seed_prompt
+      this.imgMode = 'free'
+      this.showToast('已填入自由创作 Prompt', 'success')
     },
 
     // ---- 工具 ----
@@ -649,6 +812,58 @@ export default {
 }
 .btn-generate:hover { background: #2563eb; }
 .btn-generate:disabled { opacity: 0.5; cursor: not-allowed; }
+.gen-note {
+  font-size: 12px; color: #6b7280; line-height: 1.6; margin: 4px 0 0;
+}
+
+/* ===== 智能图片分析 ===== */
+.analyze-block {
+  background: #f8fafc; border: 1px solid #eef1f5; border-radius: 10px;
+  padding: 16px 18px; margin-bottom: 18px;
+}
+.analyze-block-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+.analyze-title { font-size: 15px; font-weight: 700; color: #1f2937; }
+.analyze-sub { font-size: 12px; color: #6b7280; }
+.ref-upload { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.ref-pick-btn {
+  display: inline-flex; align-items: center; padding: 8px 14px; cursor: pointer;
+  border: 1.5px dashed #93c5fd; border-radius: 8px; color: #2563eb;
+  font-size: 13px; font-weight: 600; background: #fff; transition: all 0.2s;
+}
+.ref-pick-btn:hover { background: rgba(59,130,246,0.05); }
+.ref-thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
+.ref-thumb { position: relative; width: 56px; height: 56px; border-radius: 8px; overflow: hidden; border: 1px solid #e5e7eb; }
+.ref-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.ref-del {
+  position: absolute; top: -6px; right: -6px; width: 18px; height: 18px;
+  border-radius: 50%; border: none; background: #ef4444; color: #fff;
+  font-size: 12px; line-height: 1; cursor: pointer;
+}
+.analyze-opts { display: flex; gap: 16px; align-items: flex-end; margin-bottom: 12px; flex-wrap: wrap; }
+.analyze-opts .opt-group.grow { flex: 1; min-width: 200px; }
+.iface-btns { display: flex; gap: 8px; }
+.iface-btn {
+  padding: 6px 14px; border-radius: 8px; font-size: 12px; cursor: pointer;
+  border: 1px solid #e5e7eb; background: #fff; color: #6b7280; transition: all 0.2s;
+}
+.iface-btn.active { border-color: #3b82f6; color: #3b82f6; background: rgba(59,130,246,0.08); font-weight: 600; }
+.analyze-btn { margin-top: 0; }
+.analyze-result {
+  margin-top: 14px; border-top: 1px dashed #e5e7eb; padding-top: 14px;
+}
+.ar-cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; margin-bottom: 12px; }
+.ar-col .ar-title, .ar-prompt .ar-title { font-size: 13px; font-weight: 700; color: #374151; margin-bottom: 6px; }
+.ar-col ul { margin: 0; padding-left: 18px; }
+.ar-col li { font-size: 12px; color: #4b5563; line-height: 1.7; }
+.ar-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.ar-tag {
+  padding: 3px 10px; border-radius: 12px; font-size: 11px;
+  background: rgba(59,130,246,0.1); color: #2563eb;
+}
+.ar-prompt textarea { width: 100%; background: #fff; margin-bottom: 8px; }
+.ar-model { font-size: 11px; color: #9ca3af; margin: 8px 0 0; }
+
+/* ===== 03 关键词 ===== */
 
 /* ===== 03 关键词 ===== */
 .kw-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
@@ -688,10 +903,20 @@ export default {
 .scenes-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
 .scene-card {
   background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px;
-  padding: 14px; transition: border-color 0.2s;
+  padding: 14px; transition: all 0.2s; cursor: pointer;
 }
 .scene-card:hover { border-color: #3b82f6; }
-.scene-name { font-size: 14px; font-weight: 600; color: #1f2937; margin-bottom: 8px; }
+.scene-card.active {
+  border-color: #3b82f6; background: rgba(59,130,246,0.06);
+  box-shadow: 0 2px 12px rgba(59,130,246,0.12);
+}
+.scene-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.scene-name { font-size: 14px; font-weight: 600; color: #1f2937; }
+.scene-pick {
+  font-size: 11px; padding: 2px 8px; border-radius: 10px;
+  color: #9ca3af; border: 1px solid #e5e7eb; background: #fff; transition: all 0.2s;
+}
+.scene-card.active .scene-pick { color: #fff; background: #3b82f6; border-color: #3b82f6; }
 .scene-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 .scene-tag {
   padding: 3px 8px; border-radius: 4px; font-size: 11px;
@@ -809,6 +1034,8 @@ export default {
 @media (max-width: 900px) {
   .analysis-grid { grid-template-columns: 1fr; }
   .scenes-grid { grid-template-columns: 1fr; }
+  .ar-cols { grid-template-columns: 1fr; }
+  .analyze-opts { flex-direction: column; align-items: stretch; gap: 12px; }
   .style-grid { grid-template-columns: repeat(2, 1fr); }
   .wb-header { flex-direction: column; gap: 12px; }
   .free-options { flex-direction: column; gap: 14px; }

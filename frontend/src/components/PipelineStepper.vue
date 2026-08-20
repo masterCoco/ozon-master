@@ -22,15 +22,14 @@
 export default {
   name: 'PipelineStepper',
   props:  {
-    current:  { type: String, required: true }, // sourcing|products|ai|image|listing
+    current:  { type: String, required: true }, // sourcing|products|ai|listing
   },
   data() {
     return {
       stages: [
         { key: 'sourcing', label: '选品采集', path: '/sourcing' },
         { key: 'products', label: '商品库', path: '/products' },
-        { key: 'ai', label: 'AI工作台', path: '/ai-workbench' },
-        { key: 'image', label: '生成图片', path: '/ai-workbench' },
+        { key: 'ai', label: 'AI优化·生图', path: '/ai-workbench' },
         { key: 'listing', label: 'Ozon上架', path: '/listing' },
       ],
     }

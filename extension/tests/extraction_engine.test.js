@@ -50,6 +50,7 @@ vm.runInContext(extractorsSrc, sandbox, { filename: "extractors.js" });
 vm.runInContext(detailSrc, sandbox, { filename: "detail.js" });
 
 const { _reactText, _variantsFromAntDataSource, _parsePriceLadder, _normalizeImgUrl } = sandbox;
+const { _normalizeSpec, _stableSkuId, _mergeVariantLists, _variantKey } = sandbox;
 const { parseSpecTokens } = sandbox;
 
 // ---- 断言工具 ----
@@ -205,6 +206,54 @@ assert("修复后：页面[红色,XL] 在「含多余匹配 token 的卡片」�
   matchCardForLive(onlyC, ["红色", "XL"]) === "C", `got=${matchCardForLive(onlyC, ["红色", "XL"])}`);
 assert("对照：旧算法在此场景下漏填（返回 null），证明修复必要",
   matchCardOldBuggy(onlyC, ["红色", "XL"]) === null, `旧算法返回=${matchCardOldBuggy(onlyC, ["红色", "XL"])}（应为 null，即漏填）`);
+
+// ============================================================
+// 6) SKU 提取去重重构（解决"规格串了 / 价格错位 / 数量虚高"）
+// ============================================================
+
+// 6.1 spec 归一化：各来源格式统一
+assert("_normalizeSpec 去维度前缀", _normalizeSpec("颜色:红色 / 尺码:XL") === "红色 / XL", `got=${_normalizeSpec("颜色:红色 / 尺码:XL")}`);
+assert("_normalizeSpec 无前缀保持", _normalizeSpec("红色 / XL") === "红色 / XL", `got=${_normalizeSpec("红色 / XL")}`);
+assert("_normalizeSpec 全角分隔符统一", _normalizeSpec("红色｜XL") === "红色 / XL", `got=${_normalizeSpec("红色｜XL")}`);
+assert("_normalizeSpec 中文冒号去前缀", _normalizeSpec("颜色：红色 / 尺码：XL") === "红色 / XL", `got=${_normalizeSpec("颜色：红色 / 尺码：XL")}`);
+assert("_normalizeSpec 去包裹符号", _normalizeSpec("【红色】/（XL）") === "红色 / XL", `got=${_normalizeSpec("【红色】/（XL）")}`);
+
+// 6.2 sku_id 稳定：同 spec 同 id，不同 spec 不同 id
+assert("_stableSkuId 稳定（同 spec 同 id）", _stableSkuId("红色 / XL") === _stableSkuId("红色 / XL"), "");
+assert("_stableSkuId 归一化后同 id（格式不同同规格）", _stableSkuId("红色 / XL") === _stableSkuId("颜色:红色 / 尺码:XL"), `got=${_stableSkuId("颜色:红色 / 尺码:XL")}`);
+assert("_stableSkuId 不同 spec 不同 id", _stableSkuId("红色 / XL") !== _stableSkuId("蓝色 / L"), "");
+
+// 6.3 合并：归一化 spec 去重（"红色 / XL" 与 "颜色:红色 / 尺码:XL" 是同一 SKU）
+const jsList = [
+  { sku_id: "sku_001", spec: "红色 / XL", spec_text: "红色 / XL", price: 15.8, stock: 100, image: "" },
+  { sku_id: "sku_002", spec: "蓝色 / L", spec_text: "蓝色 / L", price: 12.3, stock: 50, image: "" },
+];
+const domList = [
+  { sku_id: "spec_abc", spec: "颜色:红色 / 尺码:XL", spec_text: "红色 / XL", price: 0, stock: 100, image: "https://img.alicdn.com/red_xl.jpg", _estimated: false },
+  { sku_id: "spec_def", spec: "颜色:蓝色 / 尺码:L", spec_text: "蓝色 / L", price: 9.9, stock: 50, image: "", _estimated: false },
+];
+const merged = _mergeVariantLists(jsList, domList);
+assert("合并后数量=2（同规格不同格式去重）", merged.length === 2, `got=${merged.length}, list=${JSON.stringify(merged.map(m => m.spec_text))}`);
+assert("合并后价格以 JS 为准（15.8 不被 DOM 的 0 覆盖）",
+  merged.find(m => m.spec_text === "红色 / XL")?.price === 15.8,
+  `got=${merged.find(m => m.spec_text === "红色 / XL")?.price}`);
+assert("合并后图片由 DOM 补（JS 空图补 DOM 图）",
+  merged.find(m => m.spec_text === "红色 / XL")?.image === "https://img.alicdn.com/red_xl.jpg",
+  `got=${merged.find(m => m.spec_text === "红色 / XL")?.image}`);
+assert("合并后 JS 缺失价格时用 DOM 补（蓝 L 用 DOM 的 9.9？否——JS 有 12.3 为准）",
+  merged.find(m => m.spec_text === "蓝色 / L")?.price === 12.3,
+  `got=${merged.find(m => m.spec_text === "蓝色 / L")?.price}`);
+
+// 6.4 合并：JS 无价格 + DOM 有价格 → 用 DOM 补价
+const jsNoPrice = [{ sku_id: "spec_x", spec: "黑色 / M", spec_text: "黑色 / M", price: 0, stock: 0, image: "" }];
+const domWithPrice = [{ sku_id: "spec_y", spec: "颜色:黑色 / 尺码:M", spec_text: "黑色 / M", price: 18.8, stock: 30, image: "" }];
+const merged2 = _mergeVariantLists(jsNoPrice, domWithPrice);
+assert("JS 无价格时 DOM 补价（0 → 18.8）",
+  merged2[0]?.price === 18.8, `got=${merged2[0]?.price}`);
+
+// 6.5 _variantKey 归一化
+assert("_variantKey 用 spec_text", _variantKey({ spec_text: "红色 / XL", spec: "颜色:红色 / 尺码:XL", sku_id: "x" }) === "红色 / XL", "");
+assert("_variantKey 无 spec_text 时归一化 spec", _variantKey({ spec: "颜色:红色 / 尺码:XL", sku_id: "x" }) === "红色 / XL", `got=${_variantKey({ spec: "颜色:红色 / 尺码:XL", sku_id: "x" })}`);
 
 // ============================================================
 console.log("\n===============================================");

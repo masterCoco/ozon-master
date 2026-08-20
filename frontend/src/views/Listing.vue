@@ -526,6 +526,30 @@
                   <button :class="['src-chip', {active: imgSource==='ai'}]" @click="imgSource='ai'">AI生成</button>
                 </div>
 
+                <!-- AI 补图工具栏（图片不足或不满意时直接补，不跳出弹窗） -->
+                <div class="ai-gen-bar">
+                  <div class="ai-gen-info">
+                    <span class="ai-gen-label">AI 补图</span>
+                    <span class="ai-gen-count">
+                      当前 {{ (reviewProduct.images||[]).length }}/10 张 ·
+                      <template v-if="(reviewProduct.images||[]).length < 3">建议补 5 张白底电商图</template>
+                      <template v-else>图够上架，也可继续补 AI 图</template>
+                    </span>
+                  </div>
+                  <div class="ai-gen-styles">
+                    <button v-for="s in genStylePresets" :key="s.key"
+                            :class="['gen-style', { active: genStyle === s.key }]"
+                            @click="genStyle = s.key">
+                      {{ s.name }}
+                    </button>
+                  </div>
+                  <button class="btn-ai-gen" @click="generateListingImages"
+                          :disabled="generatingImages">
+                    <span v-if="generatingImages" class="spin">⟳</span>
+                    {{ generatingImages ? '生成中（约 30~60 秒）...' : '⚡ AI 补图' }}
+                  </button>
+                </div>
+
                 <div class="image-list">
                   <div v-for="item in filteredImages" :key="item.img.url" class="image-card" :class="{primary: item.idx===0}">
                     <img :src="item.img.url" class="thumb" referrerpolicy="no-referrer" @error="$event.target.style.display='none'" />
@@ -999,6 +1023,18 @@ export default {
       imgGroup: 'all',    // 'all' | 'none' | sku_id
       imgSource: 'all',   // 'all' | '1688' | 'ai'
 
+      // AI 补图（media tab 内直接调用，不跳出弹窗）
+      generatingImages: false,
+      genStyle: 'white_bg',
+      genStylePresets: [
+        { key: 'white_bg',   name: '纯白底电商图' },
+        { key: 'home_scene', name: '温馨家居场景' },
+        { key: 'outdoor',    name: '户外自然场景' },
+        { key: 'instagram',  name: 'Instagram风格' },
+        { key: 'minimalist', name: '极简高级感' },
+        { key: 'russia',     name: '俄罗斯本土场景' },
+      ],
+
       // 标题 9 法则（重做后的速查卡片）
       titleRulesList: [
         { title: '基础名称', desc: '标题开头用搜索量最高的通用品类词', example: 'Электробритва / Куртка зимняя', cls: 'law-base' },
@@ -1432,6 +1468,35 @@ export default {
     removeImage(idx) {
       if (!this.reviewProduct.images) return
       this.reviewProduct.images = this.reviewProduct.images.filter((_, i) => i !== idx)
+    },
+    async generateListingImages() {
+      // media tab 内的 AI 补图：调统一生图端点，生成后自动 reload 当前商品图
+      if (!this.reviewProduct || !this.reviewProduct.id) {
+        this.showToast('未选择商品', 'error'); return
+      }
+      this.generatingImages = true
+      try {
+        const res = await axios.post('/api/images/generate-listing-v2', {
+          product_id: this.reviewProduct.id,
+          style_preset: this.genStyle,
+        }, { timeout: 180000 })
+        if (res.data.success) {
+          this.showToast(res.data.message || `AI 补图完成！${res.data.generated || 0} 张已存入图库`, 'success')
+          // 重新拉取商品，刷新图片
+          const fresh = await axios.get(`/api/products/${this.reviewProduct.id}`)
+          if (fresh.data) {
+            // 保留 tab 草稿上下文，只更新图片字段
+            this.reviewProduct.images = fresh.data.images || []
+            this.reviewProduct.skus = fresh.data.skus || this.reviewProduct.skus
+          }
+        } else {
+          this.showToast('补图失败：' + (res.data.message || res.data.error || '未知'), 'error')
+        }
+      } catch (e) {
+        this.showToast('补图失败：' + (e.response?.data?.error || e.message), 'error')
+      } finally {
+        this.generatingImages = false
+      }
     },
     async suggestOzonCategory() {
       try {
@@ -2706,6 +2771,35 @@ export default {
   border: 1px solid rgba(255,193,7,0.3);
   border-radius: 6px; color: #ffc107; font-size: 12px;
 }
+
+/* AI 补图工具栏（media tab 内，浅色主题） */
+.ai-gen-bar {
+  margin: 12px 0; padding: 14px 16px;
+  background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 10px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.ai-gen-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ai-gen-label {
+  padding: 3px 10px; border-radius: 4px; font-size: 12px; font-weight: 600;
+  background: rgba(59,130,246,0.1); color: #3b82f6; border: 1px solid rgba(59,130,246,0.2);
+}
+.ai-gen-count { font-size: 12px; color: #6b7280; }
+.ai-gen-styles { display: flex; flex-wrap: wrap; gap: 6px; }
+.gen-style {
+  padding: 5px 12px; border-radius: 14px; font-size: 12px; cursor: pointer;
+  border: 1px solid #e5e7eb; background: #ffffff; color: #6b7280; transition: all 0.15s;
+}
+.gen-style:hover { border-color: #93c5fd; color: #3b82f6; }
+.gen-style.active { border-color: #3b82f6; color: #3b82f6; background: rgba(59,130,246,0.08); font-weight: 600; }
+.btn-ai-gen {
+  align-self: flex-start; padding: 9px 22px; border-radius: 8px; font-size: 14px; font-weight: 600;
+  background: #3b82f6; color: #fff; border: none; cursor: pointer; transition: background 0.2s;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.btn-ai-gen:hover:not(:disabled) { background: #2563eb; }
+.btn-ai-gen:disabled { opacity: 0.5; cursor: not-allowed; }
+.spin { display: inline-block; animation: spin 1s linear infinite; }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 /* 图片卡片 */
 .image-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }

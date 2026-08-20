@@ -6,9 +6,9 @@
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body style="background:#fef08a;">
-  <!-- ====== 终极版本标识：全屏黄底红字，不可能看不到 ====== -->
-  <div style="background:#dc2626;color:#fff;text-align:center;padding:8px;font-size:18px;font-weight:bold;letter-spacing:2px;">
-    ★ 新版 V2 2026-08-15 16:15 ★
+  <!-- ====== 版本标识：加载后由 sidepanel.js 更新 ====== -->
+  <div style="background:#dc2626;color:#fff;text-align:center;padding:8px;font-size:16px;font-weight:bold;letter-spacing:1px;" id="versionBanner">
+    ★ 采集助手 加载中… ★
   </div>
   <div class="app">
     <!-- 顶栏 -->
@@ -22,6 +22,7 @@
     <div class="section" id="actionSection">
       <button class="btn primary" id="extractBtn">采集当前页面</button>
       <button class="btn" id="importAllBtn" disabled>一键导入全部</button>
+      <button class="btn ghost" id="clearBtn" title="清空 chrome.storage 里的采集缓存（防止显示上次的旧结果）">清空采集</button>
       <span class="hint" id="actionHint">在 1688 商品详情页点击「采集」</span>
     </div>
 

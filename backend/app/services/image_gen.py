@@ -156,6 +156,23 @@ def get_opus_from_db(db: Session):
     )
 
 
+def get_image_client(db: Session):
+    """生图专用客户端: visionary 中转站 (异步任务模式).
+
+    从 settings 读 image_base_url / image_api_key, 缺省用 opus_client 内置的
+    VISIONARY_BASE_URL / VISIONARY_API_KEY。 chat(关键词/分析/场景识别)仍走 koozhan。
+    """
+    from app.services.opus_client import get_opus_client, VISIONARY_API_KEY, VISIONARY_BASE_URL
+    cfg = {}
+    for key in ("image_api_key", "image_base_url"):
+        s = db.query(SettingsModel).filter(SettingsModel.key == key).first()
+        cfg[key] = s.value if s and s.value else ""
+    return get_opus_client(
+        api_key=cfg.get("image_api_key") or VISIONARY_API_KEY,
+        base_url=cfg.get("image_base_url") or VISIONARY_BASE_URL,
+    )
+
+
 def _get_uploader(db: Session):
     """获取 OSS uploader（配置缺失时返回错误信息）"""
     from app.services.oss_uploader import OSSUploader
@@ -215,7 +232,7 @@ async def generate_for_product(
     else:
         roles = ROLE_PROMPTS[:n_images]
 
-    client = get_opus_from_db(db)
+    client = get_image_client(db)
 
     async def _gen_raw(idx: int, role: dict):
         """生成单张图, 返回 url 或 b64_json（失败返回 None）"""
@@ -290,7 +307,7 @@ async def generate_for_product(
     expected = len(roles)
     ok = len(generated)
     if ok == 0:
-        message = "生图全部失败，请确认 Opus 中转站(koozhan.com)配置有效且网络可达后重试"
+        message = "生图全部失败，请确认生图中转站(visionary)配置有效且网络可达后重试"
     elif ok < expected:
         message = f"部分成功：生成并上传 {ok}/{expected} 张（其余失败已跳过，可重试补齐）"
     else:
@@ -317,11 +334,18 @@ async def generate_raw(
     n: int = 1,
     size: str = "1024x1024",
     quality: str = "standard",
+    upload_to_oss: bool = True,
+    product_id: Optional[int] = None,
 ) -> dict:
-    """自由文生图: 直接返回 Opus 原始结果（url / b64_json）, 不上传 OSS 不落库
+    """自由文生图.
+
+    默认 upload_to_oss=True: 生成后逐张上传 OSS 并产出公网 URL（Ozon 上品需要稳定公网 URL，
+    Opus 返回的临时 URL 会过期、b64 不入 OSS，都不能直接给 Ozon）。
+    product_id 给定时，上传成功的图追加到 product.images（source='ai'），
+    让「去上架审核」能直接带图。
 
     Returns:
-        {"success", "model", "count", "images": [{"url"| "b64_json"}]}
+        {"success", "model", "count", "images": [{"url"}], "uploaded_to_oss"}
     """
     if not (prompt or "").strip():
         return {"success": False, "error": "prompt 不能为空"}
@@ -330,17 +354,88 @@ async def generate_raw(
     if size not in ("1024x1024", "1024x1536", "1536x1024"):
         size = "1024x1024"
 
-    client = get_opus_from_db(db)
+    client = get_image_client(db)
     try:
         images = await client.generate_image(
             prompt=prompt, model="gpt-image-2", n=n, size=size, quality=quality,
         )
-        return {
-            "success": len(images) > 0,
-            "model": "gpt-image-2",
-            "count": len(images),
-            "images": images,
-        }
     except Exception as e:
         logger.error(f"自由生图失败: {e}")
-        return {"success": False, "error": str(e)[:300]}
+        return {"success": False, "error": f"自由生图失败: {e}"}
+    if not images:
+        return {"success": False, "error": "Opus 返回空结果"}
+
+    # 默认上传 OSS 并产出公网 URL（Ozon 不可用临时/内联图）
+    oss_images = images
+    if upload_to_oss:
+        uploader, err = _get_uploader(db)
+        if err:
+            # 无 OSS 配置时退化为返回原始结果（仍可预览，但不能上架）
+            logger.warning(f"OSS 未配置，自由生图返回原始结果: {err}")
+            return {
+                "success": True, "model": "gpt-image-2", "count": len(images),
+                "images": images, "uploaded_to_oss": False, "oss_error": err,
+            }
+        import json as _json
+        import base64 as _b64
+        from app.services.oss_uploader import make_product_object_key
+        from app.services.opus_client import detect_image_content_type
+        from app.models import Product
+
+        oss_images = []
+        for idx, img in enumerate(images):
+            raw = img.get("url") or img.get("b64_json")
+            if not raw:
+                continue
+            try:
+                if raw.startswith("http"):
+                    up = uploader.upload_from_url(raw)
+                else:
+                    b64 = raw.split(",", 1)[1] if "," in raw else raw
+                    img_bytes = _b64.b64decode(b64)
+                    ct = detect_image_content_type(img_bytes)
+                    ext = "png" if ct == "image/png" else "jpg"
+                    key = make_product_object_key(product_id or 0, idx + 200, ext=ext)
+                    up = uploader.upload_image(img_bytes, key, ct)
+                if up.get("success") and up.get("url"):
+                    oss_images.append({"url": up["url"], "source": "ai"})
+                else:
+                    oss_images.append(img)  # 上传失败保留原始，至少能预览
+            except Exception as e:
+                logger.error(f"自由生图 OSS 上传失败: {e}")
+                oss_images.append(img)
+
+        # 若给定商品，把 OSS 公网 URL 追加到 product.images
+        if product_id:
+            try:
+                product = db.query(Product).filter(Product.id == product_id).first()
+                if product:
+                    existing = product.images or []
+                    if isinstance(existing, str):
+                        try:
+                            existing = _json.loads(existing)
+                        except Exception:
+                            existing = [existing]
+                    if not isinstance(existing, list):
+                        existing = []
+                    norm = []
+                    for e in existing:
+                        if isinstance(e, str):
+                            norm.append({"url": e, "source": "unknown"})
+                        elif isinstance(e, dict) and e.get("url"):
+                            e.setdefault("source", "unknown")
+                            norm.append(e)
+                    have = {e.get("url") for e in norm}
+                    new = [o for o in oss_images if o.get("url") and o["url"] not in have]
+                    product.images = (norm + new)[:15]
+                    db.commit()
+            except Exception as e:
+                logger.error(f"自由生图回写 product.images 失败: {e}")
+
+    return {
+        "success": len(oss_images) > 0,
+        "model": "gpt-image-2",
+        "count": len(oss_images),
+        "images": oss_images,
+        "uploaded_to_oss": upload_to_oss,
+    }

@@ -9,6 +9,7 @@ OpenAI 兼容协议的中转站, 统一处理:
 
 import logging
 import base64
+import asyncio
 import httpx
 from typing import Optional, List, Dict
 
@@ -16,9 +17,16 @@ logger = logging.getLogger(__name__)
 
 # 默认配置 (可通过 init 覆盖)
 DEFAULT_BASE_URL = "https://koozhan.com/v1"
-DEFAULT_API_KEY = "sk-dz-37X9bxjb4sKcq3KfCbR9goDtejDLtG5KpCWyjpvUmWom6X1"
+# 真实 key 不入库: 运行时从 settings 表 opus_api_key 读取, 此处仅占位兜底
+DEFAULT_API_KEY = ""
 DEFAULT_TIMEOUT = 60.0
 IMAGE_TIMEOUT = 120.0
+
+# 生图专用中转站 (visionary, 异步任务模式)
+# 可在 settings 表用 image_base_url / image_api_key 覆盖
+VISIONARY_BASE_URL = "https://api.visionary.beer/v1"
+# 真实 key 不入库: 运行时从 settings 表 image_api_key 读取, 此处仅占位兜底
+VISIONARY_API_KEY = ""
 
 
 class OpusClient:
@@ -113,33 +121,63 @@ class OpusClient:
         size: str = "1024x1024",
         quality: str = "standard",
     ) -> List[Dict]:
-        """文生图
+        """文生图 (visionary 中转站, 异步任务模式)
 
-        Returns:
-            [{"url": "..."} or {"b64_json": "..."}, ...]
+        流程: POST /images/generations 提交 -> 取 data[0].task_id
+              -> GET /tasks/{id} 轮询 -> 完成态 result.images[0].url[0] 为签名 URL
+        返回: [{"url": "<visionary 签名 URL>"}]  (由调用方下载后上传 OSS 转为公网 URL)
         """
-        url = f"{self.base_url}/images/generations"
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "n": n,
-            "size": size,
-            "quality": quality,
+        # 尺寸映射: OpenAI 像素规格 -> visionary 的 size(宽高比) + resolution
+        size_map = {
+            "1024x1024": ("1:1", "1K"),
+            "1024x1536": ("2:3", "1K"),
+            "1536x1024": ("3:2", "1K"),
         }
+        v_size, v_res = size_map.get(size, ("1:1", "1K"))
+        n = max(1, min(int(n or 1), 4))
 
-        async with httpx.AsyncClient(timeout=IMAGE_TIMEOUT) as client:
-            resp = await client.post(url, headers=self.headers, json=payload)
-            if resp.status_code != 200:
-                raise Exception(f"Opus image API 错误 {resp.status_code}: {resp.text[:500]}")
-            data = resp.json()
+        async def _submit(p: str) -> str:
+            payload = {"model": model, "prompt": p, "size": v_size, "resolution": v_res}
+            async with httpx.AsyncClient(timeout=IMAGE_TIMEOUT) as c:
+                r = await c.post(f"{self.base_url}/images/generations", headers=self.headers, json=payload)
+                if r.status_code not in (200, 202):
+                    raise Exception(f"Visionary 生图提交失败 {r.status_code}: {r.text[:300]}")
+                d = r.json()
+                task = (d.get("data") or [{}])[0]
+                tid = task.get("task_id") or d.get("task_id")
+                if not tid:
+                    raise Exception(f"Visionary 未返回 task_id: {r.text[:200]}")
+                return tid
 
-        images = []
-        for img in data.get("data", []):
-            if img.get("url"):
-                images.append({"url": img["url"]})
-            elif img.get("b64_json"):
-                images.append({"b64_json": img["b64_json"]})
-        return images
+        async def _poll(tid: str) -> Dict:
+            async with httpx.AsyncClient(timeout=IMAGE_TIMEOUT) as c:
+                for _ in range(60):
+                    await asyncio.sleep(3)
+                    r = await c.get(f"{self.base_url}/tasks/{tid}", headers=self.headers)
+                    if r.status_code != 200:
+                        continue
+                    td = r.json()
+                    data = td.get("data", {}) if isinstance(td.get("data"), dict) else {}
+                    status = data.get("status") or td.get("status")
+                    if status in ("failed", "error"):
+                        raise Exception(f"Visionary 任务 {tid} 失败: {td.get('error') or td.get('message')}")
+                    if status == "completed":
+                        imgs = (data.get("result") or {}).get("images", [])
+                        if imgs:
+                            url_field = imgs[0].get("url") or []
+                            if isinstance(url_field, list) and url_field:
+                                return {"url": url_field[0]}
+                            if isinstance(url_field, str):
+                                return {"url": url_field}
+                        raise Exception(f"Visionary 任务 {tid} 完成但无图片")
+                raise Exception(f"Visionary 任务 {tid} 轮询超时(>180s)")
+
+        try:
+            task_ids = await asyncio.gather(*[_submit(prompt) for _ in range(n)])
+            results = await asyncio.gather(*[_poll(t) for t in task_ids])
+            return list(results)
+        except Exception as e:
+            raise Exception(f"Visionary 生图失败: {e}") from e
 
     # ---- 预设 prompt 方法（供工作台各模块调用） ----
 
@@ -275,6 +313,74 @@ class OpusClient:
             },
         ]
         return await self.chat_json(messages, model="gpt-4o", temperature=0.75, max_tokens=6000)
+
+    async def analyze_image(
+        self,
+        images: List[Dict],
+        seed_keywords: str = "",
+        interface: str = "default",
+    ) -> Dict:
+        """智能图片分析 (Vision 多模态)
+
+        看图分析电商产品, 输出结构化结果, 并生成可直接用于文生图的英文 Prompt。
+        解决「参考图只摆设」的根因: 把图片的视觉信息转化为生图提示词。
+
+        Args:
+            images: [{"b64_json": "..."}] 或 [{"url": "..."}], 最多 5 张
+            seed_keywords: 可选, 引导热搜词/卖点方向的中文或俄文关键词
+            interface: "default"(系统默认视觉模型 gpt-4o-mini) | "opus"(深度分析 gpt-4o)
+
+        Returns:
+            {"features": [...], "target_audience": [...], "style_tags": [...],
+             "seed_prompt": "英文生图提示词", "description": "...", "model": "..."}
+        """
+        model = "gpt-4o" if interface == "opus" else "gpt-4o-mini"
+
+        # 拼装多模态 content: 文本 + 图片
+        content: List[Dict] = []
+        if seed_keywords.strip():
+            content.append({
+                "type": "text",
+                "text": f"种子关键词（引导方向）: {seed_keywords.strip()}",
+            })
+        for img in images[:5]:
+            if img.get("b64_json"):
+                content.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{img['b64_json']}"},
+                })
+            elif img.get("url"):
+                content.append({
+                    "type": "image_url",
+                    "image_url": {"url": img["url"]},
+                })
+        content.append({
+            "type": "text",
+            "text": (
+                "请基于以上图片分析这个电商产品, 输出 JSON:\n"
+                "1. features: 主要视觉特征/卖点列表(5-8条, 中文)\n"
+                "2. target_audience: 目标人群列表(4-6条, 中文)\n"
+                "3. style_tags: 风格标签列表(6-10个, 中文, 用于生图角色)\n"
+                "4. description: 一段精炼产品描述(中文, 适合详情页顶部)\n"
+                "5. seed_prompt: 一段英文 AI 生图 Prompt(综合主图/场景/卖点, "
+                "专业产品摄影风格, 不要含文字渲染要求)\n"
+                "JSON 格式返回, 不要 markdown。"
+            ),
+        })
+
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是跨境电商视觉分析专家, 擅长从产品图片中提炼电商卖点、"
+                    "风格与拍摄要点, 并产出可落地的 AI 生图提示词。用中文回答(除 seed_prompt 用英文)。"
+                ),
+            },
+            {"role": "user", "content": content},
+        ]
+        result = await self.chat_json(messages, model=model, temperature=0.7, max_tokens=2000)
+        result["model"] = model
+        return result
 
     async def generate_tags(self, product_title: str, product_desc: str = "", count: int = 15) -> Dict:
         """生成商品热门标签 (中俄双语)

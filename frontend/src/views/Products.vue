@@ -79,7 +79,6 @@
           </div>
           <div class="action-secondary">
             <button @click="$router.push(`/ai-workbench?pid=${p.id}`)" class="btn-link">优化</button>
-            <button @click="quickGenerateImage(p)" class="btn-link" :disabled="generatingImage === p.id">{{ generatingImage === p.id ? '生成中' : '生图' }}</button>
             <button @click="openSkuManager(p)" class="btn-link">SKU</button>
             <button @click="$router.push('/ozon-attributes/' + p.id)" class="btn-link">属性</button>
             <button @click="deleteProduct(p.id)" class="btn-link btn-del">删除</button>
@@ -161,24 +160,9 @@
             </div>
           </div>
         </div>
-        <!-- 风格选择 + 生成（Opus 文生图，无需参考图） -->
+        <!-- 生图入口已收敛到 AI工作台 / 上架补图，画廊只负责看图与管理 -->
         <div class="gallery-bottom">
-          <div class="style-section">
-            <div class="style-label">选择图片风格（AI 文生图 · 按电商角色生成）</div>
-            <div class="style-grid">
-              <div v-for="s in stylePresets" :key="s.key"
-                   :class="['style-card', { active: selectedStyle === s.key }]"
-                   @click="selectedStyle = s.key">
-                <span class="style-name">{{ s.name }}</span>
-              </div>
-            </div>
-          </div>
-          <div class="gallery-actions">
-            <span>风格：{{ currentStyleName }} · 生成 5 张（主图/细节/场景/卖点/包装）</span>
-            <button @click="generateListing" :disabled="generating" class="btn-generate">
-              {{ generating ? '生成中…' : '生成 Listing 图' }}
-            </button>
-          </div>
+          <div class="gallery-hint">AI 生图请到 <b>AI 工作台 · 图片生成</b>，或上架审核时在「图片 &amp; 包材」直接 <b>AI 补图</b></div>
         </div>
       </div>
     </div>
@@ -348,8 +332,6 @@ export default {
       pipelineLoading: null,
       highlightId: null,
       galleryProduct: null,
-      generating: false,
-      generatingImage: null,   // 正在生图的商品ID
       // 富内容预览
       richPreview: {
         show: false,
@@ -363,7 +345,6 @@ export default {
       tooltipStyle: {},
       galleryFilter: 'all',    // 全部 / collected / ai
       justGenerated: [],       // 刚生成的图 url 列表，用于高亮
-      selectedStyle: 'white_bg',
       stylePresets: [
         { key: 'white_bg',     name: '纯白底电商图' },
         { key: 'home_scene',   name: '温馨家居场景' },
@@ -530,48 +511,6 @@ export default {
         this.galleryFilter = 'ai'   // 生成后默认聚焦 AI 图
         setTimeout(() => { this.justGenerated = [] }, 4000)
       }
-    },
-    async generateListing() {
-      if (!this.galleryProduct) return
-      this.generating = true
-      try {
-        const res = await axios.post('/api/images/generate-listing-v2', {
-          product_id: this.galleryProduct.id,
-          style_preset: this.selectedStyle,
-        }, { timeout: 180000 })
-        if (res.data.success) {
-          const justUrls = (res.data.urls || []).map(u => typeof u === 'string' ? u: (u.url || ''))
-          toast.success(res.data.message || `生成完成！${res.data.generated || 0} 张图片已上传 OSS`)
-          this.refreshGallery(this.galleryProduct.id, justUrls)
-        } else {
-          toast.error('生成失败：' + (res.data.message || res.data.error || '未知'))
-        }
-      } catch (e) {
-        toast.error('生成失败：' + (e.response?.data?.error || e.message))
-      }
-      this.generating = false
-    },
-    // 快捷 AI 生图（商品行直接点，不需要选参考图）
-    async quickGenerateImage(p) {
-      if (!confirm(`为「${p.title_cn || p.title_ru || '该商品'}」生成 AI 主图？\n将自动生成 5 张白底电商图并上传 OSS（约需 30~60 秒，请稍候）。`)) return
-      this.generatingImage = p.id
-      try {
-        const res = await axios.post('/api/images/generate-listing-v2', {
-          product_id: p.id,
-          style_preset: 'white_bg',
-        }, { timeout: 180000 })
-        if (res.data.success) {
-          const justUrls = (res.data.urls || []).map(u => typeof u === 'string' ? u: (u.url || ''))
-          toast.success(res.data.message || `AI 生图完成！${res.data.generated || 0} 张图片已上传 OSS`)
-          this.refreshGallery(p.id, justUrls)
-        } else {
-          toast.error('生图失败：' + (res.data.message || res.data.error || '未知错误'))
-        }
-      } catch (e) {
-        const msg = e.response?.data?.message || e.response?.data?.error || e.message
-        toast.error('生图失败：' + msg)
-      }
-      this.generatingImage = null
     },
     async previewRich(id) {
       this.richPreview = { show: true, loading: true, error: '', blocks: [] }
@@ -937,10 +876,6 @@ export default {
   },
   components:  { PipelineStepper },
   computed:  {
-    currentStyleName() {
-      const s = this.stylePresets.find(x => x.key === this.selectedStyle)
-      return s ? s.name: ''
-    },
     previewProducts() {
       return this.products.filter(p => this.selectedIds.includes(p.id)).slice(0, 5)
     },
@@ -1455,52 +1390,15 @@ export default {
   50% { transform: scale(1.03); }
   100% { transform: scale(1); }
 }
-.gallery-actions {
-  padding: 16px 24px; border-top: 1px solid #eef1f5;
-  display: flex; gap: 14px; align-items: center; justify-content: flex-end;
-  background: #fafbfc;
-}
-.btn-generate {
-  padding: 10px 24px; background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%); 
-  color: white; border: none; border-radius: 10px; cursor: pointer; 
-  font-weight: 700; font-size: 13px;
-  box-shadow: 0 3px 12px rgba(59,130,246,0.3);
-  transition: all 0.2s;
-}
-.btn-generate:hover { 
-  transform: translateY(-1px);
-  box-shadow: 0 5px 20px rgba(59,130,246,0.4);
-}
-
-/* 风格选择器 */
+/* 画廊底部提示（生图入口已收敛，画廊只负责看图） */
 .gallery-bottom {
-  border-top: 1px solid #eef1f5; padding: 18px 24px;
+  border-top: 1px solid #eef1f5; padding: 16px 24px;
   background: #fafbfc;
 }
-.style-section { margin-bottom: 18px; }
-.style-label {
-  color: #374151; font-size: 13px; margin-bottom: 12px; font-weight: 700;
+.gallery-hint {
+  font-size: 13px; color: #64748b; line-height: 1.6;
 }
-.style-grid {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
-}
-.style-card {
-  padding: 12px 10px; border: 1.5px solid #eef1f5; border-radius: 10px;
-  cursor: pointer; text-align: center; transition: all 0.2s;
-  display: flex; flex-direction: column; align-items: center; gap: 5px;
-  background: #fff;
-}
-.style-card:hover { 
-  border-color: #93c5fd; 
-  background: rgba(59,130,246,0.02);
-  transform: translateY(-1px);
-}
-.style-card.active {
-  border-color: #3b82f6; 
-  background: linear-gradient(135deg, rgba(59,130,246,0.06) 0%, rgba(59,130,246,0.02) 100%);
-  box-shadow: 0 2px 12px rgba(59,130,246,0.12);
-}
-.style-name { font-size: 12px; color: #1e293b; font-weight: 600; }
+.gallery-hint b { color: #2563eb; font-weight: 600; }
 
 /* ===== 批量操作栏 ===== */
 .batch-bar {

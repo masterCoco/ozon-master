@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ozon 采集助手",
-  "version": "2.0.0",
+  "version": "2.1.8",
   "description": "在 1688 商品页一键采集完整信息到 Ozon 运营工具，自动补全俄语属性",
   "permissions": ["activeTab", "storage", "scripting", "sidePanel"],
   "host_permissions": [

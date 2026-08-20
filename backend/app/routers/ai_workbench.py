@@ -178,8 +178,9 @@ async def ai_scenes(req: ScenesRequest, db: Session = Depends(get_db)):
     client = _get_opus_client(db)
     title, desc = _resolve_product(req, db)
 
-    if not title.strip():
-        return {"success": False, "error": "请提供商品标题或选择商品"}
+    # 允许"仅凭描述"做场景识别: 图片分析联动时只有视觉描述、无商品标题
+    if not title.strip() and not desc.strip():
+        return {"success": False, "error": "请提供商品标题/描述或选择商品"}
 
     try:
         result = await client.recognize_scenes(title, desc)
@@ -241,6 +242,7 @@ async def generate_image(req: GenerateImageRequest, db: Session = Depends(get_db
     if req.mode == "free":
         return await image_gen.generate_raw(
             db, prompt=req.prompt, n=req.n, size=req.size,
+            upload_to_oss=True, product_id=req.product_id,
         )
 
     # listing 模式（默认）

@@ -4,11 +4,13 @@
 - POST /api/images/upload               上传图片到阿里OSS (返回公网URL)
 - GET  /api/images/test-oss             测试OSS连接
 - POST /api/images/generate-listing-v2  为商品生成 listing 组图 (Opus gpt-image-2 文生图 + OSS)
+- POST /api/images/analyze              智能图片分析 (Vision 多模态, 看图产出生图提示词)
 
 说明:
 - 生图逻辑统一在 app/services/image_gen.py（全系统唯一生图入口），
   本路由只做 HTTP 参数解析与委托。AI 工作台的生图走 /api/ai-workbench/generate-image。
 - 图片生成走 Opus (koozhan.com) 中转站, 模型 gpt-image-2, 仅支持文生图(text-to-image)。
+- 图片分析走同一中转站的视觉模型(gpt-4o-mini / gpt-4o), 支持 vision 多模态。
 - OSS 仅用于把生成的图托管为 Ozon 可访问的公网 URL。
 """
 import time
@@ -34,6 +36,12 @@ class UploadImageRequest(BaseModel):
     urls: Optional[List[str]] = None  # 公网图片URL列表 (后端下载后上传OSS)
     object_key: Optional[str] = None  # 不传则自动生成
     content_type: Optional[str] = "image/jpeg"
+
+
+class AnalyzeImageRequest(BaseModel):
+    images: Optional[List[dict]] = None  # [{"b64_json": "..."}] 或 [{"url": "..."}], 最多 5 张
+    seed_keywords: Optional[str] = ""    # 可选, 引导热搜词方向
+    interface: Optional[str] = "default"  # default | opus
 
 
 # ============================================================
@@ -189,3 +197,72 @@ async def generate_listing_v2(req: Request, db: Session = Depends(get_db)):
         n_images=data.get("n_images", 5),
         sku_id=data.get("sku_id"),
     )
+
+
+# ============================================================
+# 智能图片分析（Vision 多模态 → 生图提示词）
+# ============================================================
+@router.post("/analyze")
+async def analyze_image(req: AnalyzeImageRequest, db: Session = Depends(get_db)):
+    """智能图片分析: 看图提炼卖点/风格, 产出可直接用于文生图的 Prompt
+
+    入参:
+    {
+      "images": [{"b64_json": "..."} 或 {"url": "https://..."}],  // 最多 5 张
+      "seed_keywords": "可选 引导方向",
+      "interface": "default" | "opus"   // default=系统默认视觉模型, opus=深度分析
+    }
+
+    返回:
+    {
+      "success": true,
+      "features": [...], "target_audience": [...], "style_tags": [...],
+      "seed_prompt": "英文生图提示词", "description": "...",
+      "interface": "default", "model": "gpt-4o-mini"
+    }
+    """
+    from app.services.opus_client import get_opus_client
+
+    images = req.images or []
+    if not images:
+        return {"success": False, "error": "请提供至少一张图片 (images)"}
+    if len(images) > 5:
+        return {"success": False, "error": "最多支持 5 张图片"}
+
+    # base64 体积护栏: 单张上限 ~8MB, 防止超出视觉模型上下文
+    clean_images = []
+    for img in images[:5]:
+        if img.get("b64_json"):
+            b64 = img["b64_json"]
+            if "," in b64:
+                b64 = b64.split(",", 1)[1]
+            if len(b64) > 11_000_000:  # ~8MB base64
+                return {"success": False, "error": "单张图片过大, 请压缩后重试"}
+            clean_images.append({"b64_json": b64})
+        elif img.get("url"):
+            clean_images.append({"url": img["url"]})
+
+    if not clean_images:
+        return {"success": False, "error": "图片格式不支持, 需含 b64_json 或 url"}
+
+    interface = req.interface if req.interface in ("default", "opus") else "default"
+    client = get_opus_client()
+    try:
+        result = await client.analyze_image(
+            images=clean_images,
+            seed_keywords=req.seed_keywords or "",
+            interface=interface,
+        )
+        return {
+            "success": True,
+            "features": result.get("features", []),
+            "target_audience": result.get("target_audience", []),
+            "style_tags": result.get("style_tags", []),
+            "seed_prompt": result.get("seed_prompt", ""),
+            "description": result.get("description", ""),
+            "interface": interface,
+            "model": result.get("model", ""),
+        }
+    except Exception as e:
+        logger.error(f"图片分析失败: {e}")
+        return {"success": False, "error": str(e)[:300]}

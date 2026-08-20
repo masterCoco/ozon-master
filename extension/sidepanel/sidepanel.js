@@ -3,7 +3,7 @@
 // 点页面不会关闭（Side Panel 固有优势）
 // 版本: v2.0 — 完整SKU卡片(四列输入+计算+AI预览) + 页面实时联动 + 反向点选
 
-const EXT_VERSION = "v2.0.0"; // 顶栏显示，确认是否加载新版
+const EXT_VERSION = "v2.1.8"; // 顶栏显示，确认是否加载新版
 
 // ====== 状态 ======
 let spProduct = null;
@@ -17,7 +17,10 @@ let lastSyncedSkuId = null;  // 最近一次被页面联动填价的卡片
 document.addEventListener("DOMContentLoaded", async () => {
   try {
     console.log(`[OzonExt SP] 版本 ${EXT_VERSION} 初始化中...`);
-    // 在顶栏副标题旁显示版本号（确认加载新版）
+    // 更新顶栏大红版本横幅（HTML 里默认显示"加载中…"）
+    const bannerEl = document.getElementById("versionBanner");
+    if (bannerEl) bannerEl.textContent = `★ ${EXT_VERSION} · 先「清空采集」再「采集当前页面」 ★`;
+    // 在副标题旁也显示版本号
     const verEl = document.getElementById("pageStatus");
     if (verEl) verEl.textContent = `${EXT_VERSION} · 等待页面…`;
 
@@ -65,6 +68,10 @@ function bindEvents() {
   // 采集按钮
   document.getElementById("extractBtn").addEventListener("click", handleExtract);
 
+  // 清空采集缓存（防止显示上次的旧结果）
+  const clearBtn = document.getElementById("clearBtn");
+  if (clearBtn) clearBtn.addEventListener("click", handleClear);
+
   // 一键导入
   document.getElementById("importAllBtn").addEventListener("click", handleImportAll);
 
@@ -92,6 +99,41 @@ function bindEvents() {
 
   // 导出原始数据
   document.getElementById("spDumpRawBtn").addEventListener("click", handleDumpRaw);
+}
+
+// ====== 清空采集缓存 ======
+async function handleClear() {
+  try {
+    await chrome.storage.local.remove([
+      "ozon_last_extract",
+      "ozon_cart_summary",
+      "ozon_live_selection",
+      "ozon_freight_tpl",
+      "ozon_extract_time",
+    ]);
+  } catch (e) { /* ignore */ }
+
+  // 重置内存状态
+  spProduct = null;
+  spSelectedSkus = new Set();
+  spSelectedImages = new Set();
+  spSkuInputs = {};
+  spSkuAI = {};
+  lastSyncedSkuId = null;
+
+  // 重置 UI
+  const ids = ["productSection", "imageSection", "skuSection", "manualFillSection", "liveSection"];
+  ids.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add("hidden");
+  });
+  const skuList = document.getElementById("spSkuList");
+  if (skuList) skuList.innerHTML = "";
+  const imgGrid = document.getElementById("spImageGrid");
+  if (imgGrid) imgGrid.innerHTML = "";
+  document.getElementById("importAllBtn").disabled = true;
+  document.getElementById("actionHint").textContent = "已清空采集缓存，请重新点「采集当前页面」";
+  updatePageStatus();
 }
 
 // ====== 采集当前页面 ======
@@ -233,7 +275,8 @@ function renderSkuList() {
         </div>
         <div class="result-card sku-result-card">
           <div class="result-row"><span>进货总价</span><span class="sku-total">- 元</span></div>
-          <div class="result-row best"><span>单件成本</span><span class="sku-unit">- 元/件</span></div>
+          <div class="result-row"><span>单件运费</span><span class="sku-unit-freight">- 元/件</span></div>
+          <div class="result-row best"><span>单件成本<small>（进价+运费摊分）</small></span><span class="sku-unit">- 元/件</span></div>
         </div>
 
         <div class="sku-section-title">AI 补充结果</div>
@@ -282,7 +325,9 @@ function renderSkuList() {
       v.price = price;
       const total = price * qty + freight + other;
       const unit = qty > 0 ? total / qty : 0;
+      const unitFreight = qty > 0 ? freight / qty : 0;
       card.querySelector(".sku-total").textContent = total > 0 ? total.toFixed(2) + " 元" : "- 元";
+      card.querySelector(".sku-unit-freight").textContent = unitFreight > 0 ? unitFreight.toFixed(2) + " 元/件" : "- 元/件";
       card.querySelector(".sku-unit").textContent = unit > 0 ? unit.toFixed(2) + " 元/件" : "- 元/件";
     };
 
@@ -397,8 +442,17 @@ function onStorageChanged(changes, area) {
 function applyLiveSelection(data) {
   renderLiveBanner(data);
 
+  // 单 SKU 商品：只有一张卡时，只要有价格就直接填（不需要 full match）
+  const isSingleSku = spProduct && spProduct.variants && spProduct.variants.length === 1;
+  if (isSingleSku && data.price > 0) {
+    const onlySku = spProduct.variants[0];
+    fillCardFromLive(onlySku.sku_id, data);
+    return;
+  }
+
+  // 多 SKU：需要精确匹配规格才填价（避免误填）
   if (!data.singleSelected || !(data.price > 0) || !data.specValues || !data.specValues.length) {
-    return; // 多选/无价：只更新横幅，不自动填卡
+    return; // 多选/无价/无规格：只更新横幅，不自动填卡
   }
 
   // 在每张卡片里找与页面选中规格最匹配的。
@@ -427,10 +481,26 @@ function applyLiveSelection(data) {
 function fillCardFromLive(skuId, data) {
   const card = document.querySelector(`.sku-card[data-sku-id="${cssEscape(skuId)}"]`);
   if (!card) return;
+
+  // 1) 进价（单件价格 = 总商品价 / 数量，或直接取价签单价）
   const priceInput = card.querySelector(".sku-price-input");
-  if (priceInput) {
+  if (priceInput && data.price > 0) {
     priceInput.value = Number(data.price).toFixed(2);
     priceInput.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  // 2) 运费
+  const freightInput = card.querySelector(".sku-freight-input");
+  if (freightInput && data.freight > 0) {
+    freightInput.value = Number(data.freight).toFixed(2);
+    freightInput.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  // 3) 数量
+  const qtyInput = card.querySelector(".sku-qty-input");
+  if (qtyInput && data.qty > 0) {
+    qtyInput.value = String(data.qty);
+    qtyInput.dispatchEvent(new Event("input", { bubbles: true }));
   }
   // 清除上一张同步高亮
   if (lastSyncedSkuId && lastSyncedSkuId !== skuId) {

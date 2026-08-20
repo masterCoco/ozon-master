@@ -93,6 +93,7 @@ body {
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn.small { padding: 4px 10px; font-size: 11px; }
 .btn.outline { border-style: dashed; }
+.btn.ghost { border-color: var(--border, #e5e7eb); color: var(--text-secondary, #6b7280); }
 
 .hint {
   display: block;

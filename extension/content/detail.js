@@ -235,6 +235,41 @@ function dumpRaw() {
     }
   } catch (e) { out.antTableFiberError = String(e); }
 
+  // 6.5) Fiber 全树扫描诊断（工业品 industry-pro 页面定位真实 SKU 数据）
+  // 沿每个含 __reactFiber$ 元素的 return 链往上，收集所有「数组类型」props
+  // （dataSource/skuList/variants/options 等），输出字段名+长度+首行字段名，
+  // 用于精确判断工业品频道的 SKU 数据藏在哪个组件 props 里。
+  try {
+    const scan = [];
+    const allEls = document.querySelectorAll("*");
+    let scanned = 0;
+    for (const el of allEls) {
+      if (scanned >= 500) break;
+      const fk = Object.keys(el).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
+      if (!fk) continue;
+      let node = el[fk];
+      let depth = 0;
+      while (node && depth < 50) {
+        const props = node.memoizedProps || node.props;
+        if (props) {
+          for (const key of Object.keys(props)) {
+            const val = props[key];
+            if (Array.isArray(val) && val.length > 0) {
+              const s0 = val[0];
+              const sampleKeys = (s0 && typeof s0 === "object") ? Object.keys(s0).slice(0, 14) : [];
+              const dup = scan.some((s) => s.key === key && s.len === val.length && JSON.stringify(s.sampleKeys) === JSON.stringify(sampleKeys));
+              if (!dup) scan.push({ key, len: val.length, sampleKeys });
+            }
+          }
+        }
+        node = node.return;
+        depth++;
+      }
+      scanned++;
+    }
+    out.fiberScan = scan;
+  } catch (e) { out.fiberScanError = String(e); }
+
   return out;
 }
 
@@ -268,6 +303,13 @@ function extractCartSummary() {
 
   // 路径1：常见 1688 底部购物栏选择器（按新版优先排序）
   const selectors = [
+    // 工业品频道专属（必须放最前）
+    "[class*='industry-pro'] [class*='bar']",
+    "[class*='industry-pro'] [class*='cart']",
+    "[class*='industry-pro'] [class*='trade']",
+    "[class*='industry-pro'] [class*='order']",
+    "[class*='industry-pro'] [class*='bottom']",
+    ".industry-pro-sku-selection [class*='summary']",
     // 新版 1688 — 底部固定购物栏（截图实测结构）
     "[class*='sku-info-summary']",           // sku 信息汇总区
     "[class*='sku-summary']",                // sku 汇总
@@ -344,6 +386,21 @@ function extractCartSummary() {
     if (result) return result;
   }
 
+  // 终极兜底：直接从 body 全文正则提取（工业品频道 DOM 结构特殊时救命用）
+  try {
+    const bodyText = document.body.innerText || "";
+    if (/已选.*款|商品价格|另需运费/.test(bodyText)) {
+      // 找到包含关键词的最小文本块（取前后 200 字符窗口）
+      const idx = Math.max(0, bodyText.search(/已选/));
+      const snippet = bodyText.slice(idx, idx + 300);
+      const result = parseCartText(snippet);
+      if (result) {
+        console.log("[OzonExt] extractCartSummary: 终极兜底命中 →", result);
+        return result;
+      }
+    }
+  } catch (e) {}
+
   return null;
 }
 
@@ -351,7 +408,11 @@ function extractCartSummary() {
  * 从文本中解析购物栏三个值：
  *   "已选1款7双 | 商品价格: ¥72.10 | 另需运费(预估): ¥5"
  *   "已选1款2双   商品价格：¥20.60   另需运费(预估)：¥5"
+ *   "已选1款6双  商品价格：¥100.80  另需运费(预估)：¥5"
  * 返回: { itemCount, productPrice, freightPrice } 或 null
+ *
+ * itemCount 语义：用户选择的「件/双/个」数量（用于计算单件成本）
+ * 注："已选X款Y双" → itemCount=Y（数量），不是 X（款式数）
  */
 function parseCartText(text) {
   if (!text || typeof text !== "string") return null;
@@ -360,7 +421,9 @@ function parseCartText(text) {
   const t = text.replace(/\s+/g, " ").trim();
 
   // 已选数量 — 匹配 "已选X款Y双" 或 "已选X件" 等
-  const countMatch = t.match(/已选[\d]*款?[\s]*(\d+)[\s]*(?:双|件|个|套)?/)
+  // 优先取「数量词」后面的数字（双/件/个/套），这是实际采购数量
+  const countMatch = t.match(/已选[\d]*款?[\s]*(\d+)[\s]*(?:双|件|个|套)/)
+    || t.match(/已选[\s]*(\d+)[\s]*(?:双|件|个|套)/)
     || t.match(/已选[\s]*(\d+)/);
   const itemCount = countMatch ? parseInt(countMatch[1]) : 0;
 
@@ -425,6 +488,12 @@ function parseSpecTokens(spec) {
 // 找到 1688 的 SKU 选择区根容器
 function _findSkuRoot() {
   const sels = [
+    // 工业品频道专属（必须放最前）
+    ".industry-pro-sku-selection-props-panel",
+    "[class*='industry-pro-sku']",
+    "[class*='industry-pro'] [class*='prop']",
+    "[class*='industry-pro'] [class*='attr']",
+    // 标准 1688 详情页
     "[class*='sku-item-wrapper']",
     "[class*='sku-prop']",
     "[class*='SkuProps']",
@@ -444,6 +513,22 @@ function _findSkuRoot() {
 // 读取页面当前"被选中"的规格值（如 ["红色","XL"]）
 function readSelectedSpecValues() {
   const values = [];
+
+  // 0) 工业品频道专属：industry-pro 面板是 ul>li 结构，每个 li 是一个规格行
+  //    取每个 li 的第二个 span 及之后的文本（第一个是标签名如"规格:"）
+  try {
+    const indPanel = document.querySelector(".industry-pro-sku-selection-props-panel");
+    if (indPanel) {
+      const lis = indPanel.querySelectorAll("li");
+      for (const li of lis) {
+        const spans = [...li.querySelectorAll("span")];
+        // spans[0] 是标签（"规格:"），spans[1+] 是值
+        const val = spans.slice(1).map(s => s.textContent.trim()).join(" ").trim();
+        if (val && val.length <= 30 && !values.includes(val)) values.push(val);
+      }
+      if (values.length > 0) return values; // 工业品面板命中，直接返回
+    }
+  } catch (e) {}
 
   // 1) 直接命中带 data-sku-id 的选中行（部分 1688 新版）
   try {
@@ -488,6 +573,15 @@ function readSelectedSpecValues() {
 // 读取页面价签区域显示的"当前选中款单价"
 function readCurrentPrice() {
   const sels = [
+    // 工业品频道专属（必须放最前，否则匹配不到）
+    "[class*='industry-pro'] [class*='price']",
+    "[class*='industry-pro'] [class*='price-value']",
+    "[class*='industry-pro'] [class*='cost-price']",
+    ".industry-pro-sku-selection [class*='price']",
+    // 工业品面板正下方的价格行（截图结构：规格面板下方紧邻 ¥XX.X 库存XXX）
+    ".industry-pro-sku-selection-props-panel + [class*='price']",
+    ".industry-pro-sku-selection-props-panel ~ [class*='price']:not(sup):not(sub)",
+    // 标准 1688 详情页
     ".price-content .value",
     ".mod-detail-price .value",
     "[class*='detail-price'] .value",
@@ -506,6 +600,30 @@ function readCurrentPrice() {
       }
     } catch (e) {}
   }
+
+  // 兜底：工业品频道 — 在规格面板的父容器内搜索 ¥ 价格文本
+  try {
+    const indPanel = document.querySelector(".industry-pro-sku-selection-props-panel");
+    if (indPanel) {
+      // 搜索面板同级后续兄弟元素中的价格
+      let sibling = indPanel.nextElementSibling;
+      for (let i = 0; i < 5 && sibling; i++) {
+        const text = sibling.textContent || "";
+        const m = text.match(/¥\s*([\d.]+)/);
+        if (m) return parseFloat(m[1]);
+        sibling = sibling.nextElementSibling;
+      }
+      // 再搜父容器的更广范围（限制深度避免匹配到无关价格）
+      const parent = indPanel.closest("[class*='industry-pro']") || indPanel.parentElement;
+      if (parent) {
+        const allText = parent.textContent || "";
+        // 取第一个 ¥ 价格（工业品页通常只有一个主价格）
+        const m = allText.match(/¥\s*([\d.]+)/);
+        if (m) return parseFloat(m[1]);
+      }
+    }
+  } catch (e) {}
+
   return 0;
 }
 
@@ -516,20 +634,25 @@ function extractLiveSelection() {
   const cart = extractCartSummary();
   const single = !!(cart && cart.itemCount === 1);
 
-  // 单选时，真实进价 = 价签单价（优先）或 购物车商品价格
+  // 单件进价（优先从底部栏推算，与运费同源于购物车，保证成本关系一致）：
+  //   单件进价 = 总商品价 / 数量
+  //   例如底部栏"已选1款6双 商品价格:¥100.80" → 单件进价 = 100.80/6 = 16.80
+  // 价签单价仅作兜底（避免底部栏无数据时退化为 0）
   let unitPrice = 0;
-  if (single) {
-    unitPrice = price > 0 ? price : (cart ? cart.productPrice : 0);
+  if (cart && cart.productPrice > 0 && cart.itemCount > 0) {
+    unitPrice = cart.productPrice / cart.itemCount;   // 单件进价 = 总商品价 / 数量
+  } else if (price > 0) {
+    unitPrice = price;                                // 兜底：价签单件价
   }
 
   return {
     selectedSpec: specValues.join(" / "),
     specValues,
-    price: unitPrice,           // 单件真实进价（单选时有效）
+    price: unitPrice,           // 单件真实进价
     freight: cart ? cart.freightPrice : 0,
     qty: cart ? cart.itemCount : 0,
     singleSelected: single,
-    hasSelection: specValues.length > 0,
+    hasSelection: specValues.length > 0 || (cart && cart.itemCount > 0),
     url: location.href,
     timestamp: Date.now(),
   };

@@ -81,7 +81,7 @@ export default {
             { path: '/lightweight', label: '轻小件选品', stage: 1, sub: true },
             { path: '/products', label: '商品库', stage: 2 },
             { path: '/ai-workbench', label: 'AI工作台', stage: 3 },
-            { path: '/listing', label: 'Ozon上架', stage: 5 },
+            { path: '/listing', label: 'Ozon上架', stage: 4 },
           ],
         },
         {

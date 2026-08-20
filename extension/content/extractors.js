@@ -89,9 +89,18 @@ function _mergeJSData(data) {
   const jsVariants = _pickVariants(offer);
 
   // 再从 DOM 补充（DOM 表格通常包含页面渲染的全部 SKU）
-  // 合并策略：以 spec 文本去重，DOM 优先补 JS 没有的
   const domVariants = _extractVariantsFromDOM();
-  const mergedVariants = _mergeVariantLists(jsVariants, domVariants);
+
+  // 【虚高过滤】JS 数据已拿到 ≥2 个真实 SKU 时，丢弃 DOM 里笛卡尔积合成的
+  // _estimated 虚高组合（那些是"颜色×尺码"全排列，真实页面里很多无货）。
+  // 只有 JS 没采到真实 SKU 时，才保留 DOM 的笛卡尔积兜底结果。
+  const jsRealCount = (jsVariants || []).filter((v) => !v._estimated).length;
+  let filteredDom = domVariants || [];
+  if (jsRealCount >= 2) {
+    filteredDom = (domVariants || []).filter((v) => !v._estimated);
+  }
+
+  const mergedVariants = _mergeVariantLists(jsVariants, filteredDom);
 
   return {
     title: _pick(offer, ["title", "subject", "offerTitle", "name"]) || "",
@@ -195,6 +204,47 @@ function _pick(obj, paths) {
     if (ok && cur != null && cur !== "") return cur;
   }
   return null;
+}
+
+/**
+ * 统一规格文本格式（解决"规格串了"根因）
+ * 各来源的 spec 格式不一致：
+ *   - JS 数据: "红色 / XL"（无前缀）
+ *   - DOM 笛卡尔积: "颜色:红色 / 尺码:XL"（带维度前缀）
+ *   - ant-table: "红色 / XL" 或带前缀
+ * 归一化规则：去维度前缀、统一全角/半角分隔符、去包裹符号、去多余空格
+ * 输出统一为 "红色 / XL"（纯取值，顺序保留）
+ * 这样同一 SKU 无论来自哪个来源，归一化后 key 一致，去重/匹配才可靠。
+ */
+function _normalizeSpec(spec) {
+  if (spec == null) return "";
+  let s = String(spec).trim();
+  if (!s) return "";
+  // 统一全角/半角分隔符
+  s = s.replace(/[｜|、，,;；]+/g, "/");
+  const tokens = s.split("/").map((t) => {
+    let x = t.trim();
+    // 去掉 "颜色:红色" / "颜色：红色" 维度前缀
+    x = x.replace(/^[^:：]*[:：]\s*/, "");
+    // 去掉 【】[] () 包裹
+    x = x.replace(/[【】[\]()（）]/g, "");
+    // 压掉内部多余空格
+    x = x.replace(/\s+/g, " ").trim();
+    return x;
+  }).filter(Boolean);
+  return tokens.join(" / ");
+}
+
+// 基于归一化 spec 生成稳定 sku_id（解决"价格错位"根因）
+// 笛卡尔积合成/兜底路径没有真实 skuId 时，用 spec 的稳定 hash 代替 combo_i，
+// 保证同一规格每次采集 id 一致，sidepanel 联动/输入框 key 才不会串位。
+function _stableSkuId(spec) {
+  const s = _normalizeSpec(spec);
+  let h = 0;
+  for (let i = 0; i < s.length; i++) {
+    h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return "spec_" + h.toString(16);
 }
 
 function _parsePrice(val) {
@@ -391,9 +441,13 @@ function _pickVariants(offer) {
     || offer?.result?.skuList;
   if (Array.isArray(skuList) && skuList.length) {
     for (const sku of skuList) {
+      const rawSpec = sku.spec || sku.specAttrs || sku.properties || sku.skuName || "";
+      const normSpec = _normalizeSpec(rawSpec);
+      const rawId = sku.skuId || sku.id || sku.sku_id || "";
       variants.push({
-        sku_id: String(sku.skuId || sku.id || sku.sku_id || ""),
-        spec: sku.spec || sku.specAttrs || sku.properties || sku.skuName || "",
+        sku_id: String(rawId || _stableSkuId(normSpec)),
+        spec: rawSpec,
+        spec_text: normSpec,
         price: _parsePrice(sku.price || sku.beginPrice || sku.salePrice),
         stock: sku.quantity || sku.canBookCount || sku.stock || sku.inv || 0,
         image: _normalizeImgUrl(sku.image || sku.imgUrl || sku.skuImg || sku.picUrl || ""),
@@ -420,13 +474,17 @@ function _pickVariants(offer) {
       }
       combos = newCombos.length ? newCombos : combos;
     }
-    combos.forEach((specArr, i) => {
+    combos.forEach((specArr) => {
+      const spec = specArr.join(" / ");
+      const normSpec = _normalizeSpec(spec);
       variants.push({
-        sku_id: `combo_${i}`,
-        spec: specArr.join(" / "),
+        sku_id: _stableSkuId(normSpec),
+        spec,
+        spec_text: normSpec,
         price: 0,
         stock: 0,
         image: "",
+        _estimated: true, // 笛卡尔积合成，可能包含无货组合（虚高）
       });
     });
   }
@@ -455,9 +513,13 @@ function _deepFindSkuArrays(obj, depth) {
         if (hasSkuField) {
           for (const item of val) {
             if (!item || typeof item !== "object") continue;
+            const rawSpec = item.spec || item.specAttrs || item.properties || item.skuName || "";
+            const normSpec = _normalizeSpec(rawSpec);
+            const rawId = item.skuId || item.id || item.sku_id || "";
             results.push({
-              sku_id: String(item.skuId || item.id || item.sku_id || ""),
-              spec: item.spec || item.specAttrs || item.properties || item.skuName || "",
+              sku_id: String(rawId || _stableSkuId(normSpec)),
+              spec: rawSpec,
+              spec_text: normSpec,
               price: _parsePrice(item.price || item.beginPrice || item.salePrice),
               stock: item.quantity || item.stock || 0,
               image: _normalizeImgUrl(item.image || item.imgUrl || ""),
@@ -475,47 +537,56 @@ function _deepFindSkuArrays(obj, depth) {
   return results;
 }
 
+// 取 variant 的归一化唯一键（解决"规格串了"根因）
+// 优先 spec_text（已归一化），其次原始 spec 归一化，最后 sku_id
+function _variantKey(v) {
+  if (v && v.spec_text) return v.spec_text;
+  if (v && v.spec) {
+    const n = _normalizeSpec(v.spec);
+    if (n) return n;
+  }
+  return String((v && v.sku_id) || "").trim();
+}
+
 /**
  * 合并两条 SKU 列表（JS 数据 + DOM），去重后返回完整列表
- * 规则：以 spec 文本为唯一键；DOM 数据优先（更完整）；JS 数据补 DOM 没有的价格
- * 解决：1688 JS 对象常只返回部分 SKU（如 6/11），而 DOM 表格渲染了全部
+ * 关键修复：
+ *  1) 用归一化 spec 做 key，同规格不同格式（"红色 / XL" vs "颜色:红色 / 尺码:XL"）能正确合并
+ *  2) 价格以 JS 为准（JS 数据更可靠），DOM 只补缺 —— 解决"价格错位"
+ *  3) 图片/库存/阶梯价/原始 spec 缺失时互相补充
  */
 function _mergeVariantLists(jsList, domList) {
   if (!jsList || !jsList.length) return domList || [];
   if (!domList || !domList.length) return jsList;
 
-  // 以 spec 为 key 建索引（JS 数据可能有价格，DOM 可能有更多行）
-  const map = new Map(); // spec -> variant (优先保留有价格的)
-  const seenSpecs = new Set();
+  const map = new Map(); // key -> variant
 
-  // 先入 JS 数据（通常带价格）
+  // 先入 JS 数据（可信度高，带真实 skuId/价格）
   for (const v of jsList) {
-    const key = (v.spec || v.sku_id || "").trim();
+    const key = _variantKey(v);
     if (!key) continue;
-    if (!map.has(key)) map.set(key, { ...v, _source: "js" });
-    else {
-      // JS 有价格但已有条目没价格 → 覆盖价格
+    if (!map.has(key)) {
+      map.set(key, { ...v, _source: "js" });
+    } else {
       const existing = map.get(key);
       if ((v.price || 0) > (existing.price || 0)) existing.price = v.price;
     }
   }
 
-  // 再入 DOM 数据（覆盖同 spec 的，因为 DOM 通常更全）
+  // 再入 DOM 数据（补图片/库存/阶梯价/规格细节，价格只在 JS 缺失时补）
   for (const v of domList) {
-    const key = (v.spec || v.sku_id || "").trim();
+    const key = _variantKey(v);
     if (!key) continue;
-    const entry = { ...v, _source: "dom" };
-    // DOM 行如果有图片/规格细节，补充到已有条目
     if (map.has(key)) {
       const existing = map.get(key);
       if (v.image && !existing.image) existing.image = v.image;
-      if (v.spec && v.spec.length > (existing.spec || "").length) existing.spec = v.spec;
-      if (v.price && !existing.price) existing.price = v.price;
       if (v.stock && !existing.stock) existing.stock = v.stock;
       if (v.price_ladder && v.price_ladder.length && (!existing.price_ladder || !existing.price_ladder.length)) existing.price_ladder = v.price_ladder;
-      existing._source = "merged";
+      if ((!existing.price || existing.price === 0) && v.price) existing.price = v.price;
+      if (v.spec && (!existing.spec || v.spec.length > existing.spec.length)) existing.spec = v.spec;
+      if (existing._source === "js") existing._source = "merged";
     } else {
-      map.set(key, entry);
+      map.set(key, { ...v, _source: "dom" });
     }
   }
 
@@ -644,16 +715,30 @@ function _extractSpecsFromDOM() {
 // 但 React 内部 state.dataSource 持有全部行（不受渲染影响）。
 // 遍历 fiber 树找到带 dataSource 数组的节点，即可拿全 11 个 SKU。
 function _extractAntTableDataSource() {
-  const tableRoot = document.querySelector(".ant-table");
-  if (!tableRoot) return null;
-  const fiberKey = Object.keys(tableRoot).find(
+  // 候选起点：标准 .ant-table 容器 / thead / cell / 工业品(industry-pro)表格 / 任意 table
+  // 1688 工业品频道用 industry-pro- 前缀 class，容器不一定是标准 .ant-table，
+  // 所以起点放宽到 thead/cell/table，再沿 fiber 链双向找 dataSource。
+  const startEl =
+    document.querySelector(".ant-table") ||
+    document.querySelector(".ant-table-thead") ||
+    document.querySelector(".ant-table-cell") ||
+    document.querySelector("[class*='industry-pro'] table") ||
+    document.querySelector("table");
+  if (!startEl) return null;
+
+  const fiberKey = Object.keys(startEl).find(
     (k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$")
   );
   if (!fiberKey) return null;
 
-  const queue = [tableRoot[fiberKey]];
+  // 双向 BFS：往下(child/sibling) + 往上(return)。
+  // 关键修复：Table 组件的 dataSource 在 Table 组件实例的 fiber 上，
+  // 而 .ant-table 是 Table 渲染出的子孙 DOM，必须沿 return 链往上才能找到。
+  const queue = [startEl[fiberKey]];
   const visited = new Set();
-  while (queue.length) {
+  let guard = 0;
+  while (queue.length && guard < 5000) {
+    guard++;
     const node = queue.shift();
     if (!node || visited.has(node)) continue;
     visited.add(node);
@@ -661,6 +746,7 @@ function _extractAntTableDataSource() {
     if (props && Array.isArray(props.dataSource) && props.dataSource.length > 0) {
       return { rows: props.dataSource, columns: Array.isArray(props.columns) ? props.columns : null };
     }
+    if (node.return) queue.push(node.return);
     if (node.child) queue.push(node.child);
     if (node.sibling) queue.push(node.sibling);
   }
@@ -779,9 +865,20 @@ function _variantsFromAntDataSource(ds) {
       }
     }
 
+    // 真实 skuId（row 里可能带 skuId/offerSkuId/sku_id 字段，优先取，没有则用稳定 hash）
+    let realSkuId = "";
+    for (const k of rowKeys) {
+      if (/^(skuId|sku_id|offerSkuId|offer_sku_id|specId|id)$/i.test(k)) {
+        const v = _reactText(row[k]);
+        if (v && v.length > 0 && v.length < 40) { realSkuId = v; break; }
+      }
+    }
+
+    const normSpec = _normalizeSpec(spec);
     variants.push({
-      sku_id: spec,
+      sku_id: realSkuId || _stableSkuId(normSpec),
       spec,
+      spec_text: normSpec,
       price,
       stock,
       image,
@@ -791,9 +888,119 @@ function _variantsFromAntDataSource(ds) {
   return variants;
 }
 
+// ====== 从 1688 工业品频道页面价签区提取价格和库存 ======
+// 工业品频道（industry-pro- 前缀）的价签不在 SKU 面板内，
+// 而在页面主价格区域（大号 ¥XX.XX + 库存数字）。
+// 多路径扫描，兼容不同子版本的 DOM 结构。
+function _extractIndustrialPriceStock() {
+  let price = 0;
+  let stock = 0;
+
+  // ---- 价格提取（优先级从高到低）----
+  // 路径 A：工业品频道专属价签（截图实测：¥16.80 大字在 .industry-pro-* 容器内）
+  const indPriceSels = [
+    // 工业品频道主价签区
+    "[class*='industry-pro'] [class*='price']",
+    "[class*='industry-pro'] [class*='price-value']",
+    "[class*='industry-pro'] [class*='cost-price']",
+    ".industry-pro-sku-selection [class*='price']",
+    "[class*='industry-pro'] .price-text",
+    // 通用 1688 价签（作为兜底）
+    ".price-content .value",
+    ".mod-detail-price .value",
+    "[class*='detail-price'] .value",
+    "[class*='price'] [class*='value']",
+  ];
+  for (const sel of indPriceSels) {
+    try {
+      const el = document.querySelector(sel);
+      if (el) {
+        const t = el.textContent || "";
+        const m = t.match(/¥\s*([\d.]+)/) || t.match(/([\d.]+)/);
+        if (m) { price = parseFloat(m[1]); break; }
+      }
+    } catch (e) {}
+  }
+
+  // 路径 B：全文找最大的 ¥数字（工业品页通常只有一个主价格）
+  if (!price) {
+    try {
+      const bodyText = document.body?.innerText || "";
+      // 匹配 "¥16.80" 或 "¥16.8" 格式，取第一个
+      const pm = bodyText.match(/¥\s*(\d+(?:\.\d+)?)/);
+      if (pm) price = parseFloat(pm[1]);
+    } catch (e) {}
+  }
+
+  // ---- 库存提取 ----
+  // 截图显示 "库存 835" 在价签下方
+  const stockSels = [
+    "[class*='industry-pro'] [class*='stock']",
+    "[class*='industry-pro'] [class*='inventory']",
+    "[class*='industry-pro'] [class*='count']",
+    // 通用库存文本匹配："库存 835" / "库存:835"
+  ];
+  for (const sel of stockSels) {
+    try {
+      const el = document.querySelector(sel);
+      if (el) {
+        const t = el.textContent || "";
+        const sm = t.match(/(\d[\d,]*)/);
+        if (sm) { stock = parseInt(sm[1].replace(/,/g, "")) || 0; break; }
+      }
+    } catch (e) {}
+  }
+  // 兜底：全文搜 "库存 数字"
+  if (!stock) {
+    try {
+      const bodyText = document.body?.innerText || "";
+      const sm = bodyText.match(/库存\D*(\d[\d,]*)/);
+      if (sm) stock = parseInt(sm[1].replace(/,/g, "")) || 0;
+    } catch (e) {}
+  }
+
+  return { price, stock };
+}
+
 function _extractVariantsFromDOM() {
   const variants = [];
   const seen = new Set();
+
+  // ===== 工业品频道专用：industry-pro-sku-selection-props-panel =====
+  // 1688 工业品频道用这个面板展示「当前选中款」的完整属性（规格/尺码/长度/颜色 + 缩略图），
+  // 而不是传统的 SKU 明细表格。价格和库存在页面上方价签区（不在面板里）。
+  // 这类页面通常只有一个款式，面板就是唯一的 SKU 信息源。
+  // 检测到该面板直接返回 1 个 SKU，绕开后面所有兜底路径——
+  // 否则兜底会把面板的 4 个 li 拆成 4 个「单项」SKU（规格/尺码/长度/颜色），造成虚高。
+  const industryPanel = document.querySelector(".industry-pro-sku-selection-props-panel");
+  if (industryPanel) {
+    const parts = [];
+    const lis = industryPanel.querySelectorAll("li");
+    lis.forEach((li) => {
+      const spans = [...li.querySelectorAll("span")];
+      const name = (spans[0]?.textContent || "").trim().replace(/[:：]\s*$/, "");
+      const val = spans.slice(1).map((s) => s.textContent.trim()).join(" ").trim()
+        || li.textContent?.trim() || "";
+      if (val && val !== name) parts.push(name ? `${name}:${val}` : val);
+    });
+    const spec = parts.join(" / ");
+    const normSpec = _normalizeSpec(spec);
+    const imgEl = industryPanel.querySelector("img");
+    const image = _normalizeImgUrl(imgEl?.getAttribute("src") || imgEl?.getAttribute("data-src") || "");
+    // 从页面价签区抓取价格和库存（工业品频道的价签在面板外）
+    const { price: indPrice, stock: indStock } = _extractIndustrialPriceStock();
+    if (normSpec) {
+      return [{
+        sku_id: _stableSkuId(normSpec),
+        spec,
+        spec_text: normSpec,
+        price: indPrice,
+        stock: indStock,
+        image,
+        _source: "industry-panel",
+      }];
+    }
+  }
 
   // ===== 0. Ant Design Table 虚拟滚动处理（最高优先级）=====
   // 1688 新版用 ant-table 渲染 SKU 表格，初始 DOM 只有 <thead> 无 <tbody>
@@ -847,11 +1054,13 @@ function _extractVariantsFromDOM() {
             attrParts.push(t);
           });
           const spec = [specName, ...attrParts].filter(Boolean).join(" / ");
-          if (!spec || seen.has(spec)) continue;
-          seen.add(spec);
+          const normSpec = _normalizeSpec(spec);
+          if (!normSpec || seen.has(normSpec)) continue;
+          seen.add(normSpec);
           variants.push({
-            sku_id: spec,
+            sku_id: _stableSkuId(normSpec),
             spec,
+            spec_text: normSpec,
             price,
             stock: 0,
             image: _normalizeImgUrl(imgEl?.getAttribute("src") || imgEl?.getAttribute("data-src") || ""),
@@ -879,9 +1088,17 @@ function _extractVariantsFromDOM() {
     }
   } catch (e) { /* fiber 提取失败不影响后续路径 */ }
 
-  // ===== 0c. 属性选择区笛卡尔积合成（Ant Design Table 兜底）=====
-  // 1688 新版页面一定有交互式属性选择区（颜色/尺码等按钮组）
-  // 这部分不在虚拟滚动区域内，DOM 完整可读
+  // 【关键兜底短路】只要 Fiber 拿到了 ≥1 个真实 SKU，直接返回——
+  // 工业品页面 0b 拿到的就是正确结果，后续 0c 笛卡尔积/1.6 全文兜底/路径 2 老版/路径 3 颜色
+  // 反而会把属性面板的 4 个 li（规格/尺码/长度/颜色）误当成 4 个独立 SKU。
+  // 短路所有兜底路径是当前最稳妥的策略。
+  if (variants.length >= 1) return variants;
+
+  // ===== 0c. 属性选择区笛卡尔积合成（仅在前置路径都失败时的最后兜底）=====
+  // 【关键修复】笛卡尔积会把"颜色×尺码"做成全组合，但 1688 真实页面里
+  // 很多组合是无货/不可售的，直接合成会导致 SKU 数量虚高。
+  // 因此：只有当 Fiber / tbody 都没采到 ≥2 个真实 SKU 时，才允许笛卡尔积兜底；
+  // 且合成的 SKU 标记 _estimated，供上层识别。
   const attrAreaSelectors = [
     "[class*='sku-item-wrapper']",     // 新版主容器
     "[class*='sku-prop']",             // 属性块
@@ -894,8 +1111,12 @@ function _extractVariantsFromDOM() {
     ".offer-sku-props",                 // 通用
   ];
 
+  // 前置路径已采到 ≥2 个真实 SKU，跳过笛卡尔积（避免虚高污染）
+  const hasRealSkus = variants.length >= 2;
+
   let attrGroups = []; // [{ name: "颜色", values: ["红","蓝"] }, ...]
   for (const sel of attrAreaSelectors) {
+    if (hasRealSkus) break; // 已有真实 SKU，不再扫属性选择区
     const container = document.querySelector(sel);
     if (!container) continue;
 
@@ -934,8 +1155,8 @@ function _extractVariantsFromDOM() {
     if (attrGroups.length >= 1) break; // 找到一组就够了
   }
 
-  // 如果从属性选择区提取到了 2+ 个属性组 → 笛卡尔积合成全部 SKU
-  if (attrGroups.length >= 1) {
+  // 只有在前置路径没采到足够真实 SKU 时才笛卡尔积兜底
+  if (attrGroups.length >= 1 && !hasRealSkus) {
     let combos = [[]];
     for (const group of attrGroups) {
       const newCombos = [];
@@ -946,22 +1167,21 @@ function _extractVariantsFromDOM() {
       }
       combos = newCombos;
     }
-    // 合成 SKU
+    // 合成 SKU（归一化 spec + 稳定 sku_id + 标记虚高）
     for (const comboArr of combos) {
       const spec = comboArr.join(" / ");
-      if (seen.has(spec)) continue;
-      seen.add(spec);
+      const normSpec = _normalizeSpec(spec);
+      if (seen.has(normSpec)) continue;
+      seen.add(normSpec);
       variants.push({
-        sku_id: spec,
+        sku_id: _stableSkuId(normSpec),
         spec,
+        spec_text: normSpec,
         price: 0, // 属性选择区没有价格，后续由 JS 数据补
         stock: 0,
         image: "",
+        _estimated: true, // 笛卡尔积合成，可能虚高
       });
-    }
-    if (variants.length >= 2) {
-      // 尝试从 JS 数据路径补价格（JS 数据可能有部分 SKU 的价格）
-      // 这里不 return，继续走后续路径补全
     }
   }
   // 新版 1688 常用 div 结构渲染 SKU 列表，不含 <table> 标签
@@ -1009,12 +1229,15 @@ function _extractVariantsFromDOM() {
         const spec = (item.querySelector("[class*='name'], [class*='title'], [class*='spec']")?.textContent?.trim()
           || text.replace(/[\s\n]+/g, " ").trim().slice(0, 80)
         ).replace(/¥[\d.]+.*/g, "").replace(/\s+/g, " ").trim();
-        if (!spec || seen.has(spec)) continue;
+        const normSpec = _normalizeSpec(spec);
+        if (!normSpec || seen.has(normSpec)) continue;
         foundAny = true;
-        seen.add(spec);
+        seen.add(normSpec);
+        const realId = item.getAttribute("data-sku-id") || item.getAttribute("data-id") || "";
         variants.push({
-          sku_id: item.getAttribute("data-sku-id") || item.getAttribute("data-id") || spec,
+          sku_id: realId || _stableSkuId(normSpec),
           spec,
+          spec_text: normSpec,
           price,
           stock: 0,
           image: _normalizeImgUrl(imgSrc),
@@ -1054,11 +1277,13 @@ function _extractVariantsFromDOM() {
         .replace(/\s*价格.*$/g, "")
         .replace(/\s*\d+\s*元.*/g, "")
         .trim().slice(0, 80);
-      if (!spec || spec.length < 2 || seen.has(spec)) continue;
-      seen.add(spec);
+      const normSpec = _normalizeSpec(spec);
+      if (!normSpec || normSpec.length < 2 || seen.has(normSpec)) continue;
+      seen.add(normSpec);
       variants.push({
-        sku_id: spec,
+        sku_id: _stableSkuId(normSpec),
         spec,
+        spec_text: normSpec,
         price,
         stock: 0,
         image: _normalizeImgUrl(imgEl?.getAttribute("src") || imgEl?.getAttribute("data-src") || ""),
@@ -1069,6 +1294,8 @@ function _extractVariantsFromDOM() {
   }
 
   // ===== 2. 老版 1688：sku-attr-list（颜色/尺码属性分块）=====
+  // 注：上游 0b 之后已有 `if (variants.length >= 1) return variants;` 兜底短路，
+  // 本路径只在 Fiber/tbody 完全失败、variants 为空时才执行。
   const propBlocks = document.querySelectorAll(
     ".sku-attr-list, .sku-prop, [class*='sku-attr'], [class*='SkuProp'], .sale-prop, .offer-prop"
   );
@@ -1082,13 +1309,17 @@ function _extractVariantsFromDOM() {
         item.getAttribute("data-value") ||
         item.querySelector(".sku-attr-text, .text, span")?.textContent?.trim() ||
         item.textContent?.trim() || "";
-      if (!val || val === propName || seen.has(val)) continue;
+      if (!val || val === propName) continue;
       const imgEl = item.querySelector("img");
       const spec = propName ? `${propName}:${val}` : val;
-      seen.add(spec);
+      const normSpec = _normalizeSpec(spec);
+      if (seen.has(normSpec)) continue;
+      seen.add(normSpec);
+      const realId = item.getAttribute("data-sku-id") || item.getAttribute("data-id") || "";
       variants.push({
-        sku_id: item.getAttribute("data-sku-id") || item.getAttribute("data-id") || spec,
+        sku_id: realId || _stableSkuId(normSpec),
         spec,
+        spec_text: normSpec,
         price: 0,
         stock: 0,
         image: _normalizeImgUrl(
@@ -1107,10 +1338,11 @@ function _extractVariantsFromDOM() {
     const items = colorRow.querySelectorAll("[data-color], [data-value], .item, span, li");
     items.forEach((item) => {
       const text = item.textContent?.trim();
-      if (text && text.length <= 20 && !seen.has(text)) {
-        seen.add(text);
-        variants.push({ sku_id: text, spec: `颜色:${text}`, price: 0, stock: 0, image: "" });
-      }
+      if (!text || text.length > 20) return;
+      const normSpec = _normalizeSpec(text);
+      if (seen.has(normSpec)) return;
+      seen.add(normSpec);
+      variants.push({ sku_id: _stableSkuId(normSpec), spec: `颜色:${text}`, spec_text: normSpec, price: 0, stock: 0, image: "" });
     });
   }
 
@@ -1631,5 +1863,11 @@ if (typeof window !== "undefined") {
     defaultFreightTpl,
     _pickFreight,
     _extractAntTableDataSource,
+    _normalizeSpec,
+    _stableSkuId,
+    _mergeVariantLists,
+    _variantKey,
+    _variantsFromAntDataSource,
+    _extractIndustrialPriceStock,
   };
 }
