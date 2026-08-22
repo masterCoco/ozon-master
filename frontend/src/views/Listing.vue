@@ -3594,7 +3594,7 @@ export default {
 /* ========== 新版：分组属性卡片 UI ========== */
 .attr-count-badge {
   display: inline-block; padding: 2px 8px; border-radius: 10px;
-  background: rgba(0,91,255),0.1); color: #005bff;
+  background: rgba(0,91,255,0.1); color: #005bff;
   font-size: 11px; font-weight: 600; margin-left: 6px;
 }
 
@@ -3663,10 +3663,10 @@ export default {
 }
 .ai-badge {
   margin-left: auto; font-size: 9px; padding: 1px 6px; border-radius: 4px;
-  background: rgba(0,91,255),0.12); color: #005bff; font-weight: 700;
+  background: rgba(0,91,255,0.12); color: #005bff; font-weight: 700;
   cursor: pointer; user-select: none;
 }
-.ai-badge:hover { background: rgba(0,91,255),0.22); }
+.ai-badge:hover { background: rgba(0,91,255,0.22); }
 
 /* 自动识图开关 + 必填横幅 */
 .attr-toolbar {
@@ -3703,7 +3703,7 @@ export default {
   background: #fafbfc; transition: all 0.15s;
   outline: none;
 }
-.mod-input:focus { border-color: #005bff; background: #fff; box-shadow: 0 0 0 3px rgba(0,91,255),0.08); }
+.mod-input:focus { border-color: #005bff; background: #fff; box-shadow: 0 0 0 3px rgba(0,91,255,0.08); }
 .mod-input::placeholder { color: #c4cdd5; }
 .mod-select {
   width: 100%; padding: 8px 12px; border: 1.5px solid #e5e7eb;
@@ -3713,7 +3713,7 @@ export default {
   background-repeat: no-repeat; background-position: right 12px center;
   padding-right: 30px;
 }
-.mod-select:focus { border-color: #005bff; box-shadow: 0 0 0 3px rgba(0,91,255),0.08); }
+.mod-select:focus { border-color: #005bff; box-shadow: 0 0 0 3px rgba(0,91,255,0.08); }
 
 /* Boolean 开关 */
 .bool-switch { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; color: #374151; }
@@ -3796,7 +3796,7 @@ export default {
 .ai-gen-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ai-gen-label {
   padding: 3px 10px; border-radius: 4px; font-size: 12px; font-weight: 600;
-  background: rgba(0,91,255),0.1); color: #005bff; border: 1px solid rgba(0,91,255),0.2);
+  background: rgba(0,91,255,0.1); color: #005bff; border: 1px solid rgba(0,91,255,0.2);
 }
 .ai-gen-count { font-size: 12px; color: #6b7280; }
 .ai-gen-styles { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -3805,7 +3805,7 @@ export default {
   border: 1px solid #e5e7eb; background: #ffffff; color: #6b7280; transition: all 0.15s;
 }
 .gen-style:hover { border-color: #93c5fd; color: #005bff; }
-.gen-style.active { border-color: #005bff; color: #005bff; background: rgba(0,91,255),0.08); font-weight: 600; }
+.gen-style.active { border-color: #005bff; color: #005bff; background: rgba(0,91,255,0.08); font-weight: 600; }
 .btn-ai-gen {
   padding: 9px 22px; border-radius: 8px; font-size: 14px; font-weight: 600;
   background: #005bff; color: #fff; border: none; cursor: pointer; transition: background 0.2s;

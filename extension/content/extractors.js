@@ -1484,7 +1484,7 @@ function _extractVariantsFromDOM() {
         const ht = (c.textContent || "").trim();
         if (/颜色|颜色分类|colour|color/i.test(ht) && colorColIdx === -1) colorColIdx = i;
         else if (/尺码|尺寸|size|规格|型号/i.test(ht) && sizeColIdx === -1) sizeColIdx = i;
-        else if (/价格|单价|批发价|售价/i.test(ht) && priceColIdx === -1) priceColIdx = i;
+        else if (/价格|单价|批发价|售价|参考价/i.test(ht) && priceColIdx === -1) priceColIdx = i;
         else if (/库存|可售|数量|件/i.test(ht) && stockColIdx === -1) stockColIdx = i;
         else if (/重量|weight|克重|净重/i.test(ht) && weightColIdx === -1) weightColIdx = i;
       });
