@@ -3,14 +3,15 @@
 端点:
 - POST /api/images/upload               上传图片到阿里OSS (返回公网URL)
 - GET  /api/images/test-oss             测试OSS连接
-- POST /api/images/generate-listing-v2  为商品生成 listing 组图 (Opus gpt-image-2 文生图 + OSS)
+- POST /api/images/generate-listing-v2  为商品生成 listing 组图 (visionary 文生图 + OSS)
 - POST /api/images/analyze              智能图片分析 (Vision 多模态, 看图产出生图提示词)
 
 说明:
 - 生图逻辑统一在 app/services/image_gen.py（全系统唯一生图入口），
   本路由只做 HTTP 参数解析与委托。AI 工作台的生图走 /api/ai-workbench/generate-image。
-- 图片生成走 Opus (koozhan.com) 中转站, 模型 gpt-image-2, 仅支持文生图(text-to-image)。
-- 图片分析走同一中转站的视觉模型(gpt-4o-mini / gpt-4o), 支持 vision 多模态。
+- 图片生成走 visionary 中转站 (gpt-image-2 / nano-banana 系列), 支持文生图 + 图生图。
+- 图片分析(视觉)默认与文本共用 wawapii 中转站 (Claude 系列, 原生支持看图多模态);
+  若 settings 表单独配置 vision_api_key / vision_base_url 则优先使用 (可选独立视觉端点)。
 - OSS 仅用于把生成的图托管为 Ozon 可访问的公网 URL。
 """
 import time
@@ -168,12 +169,17 @@ async def generate_listing_v2(req: Request, db: Session = Depends(get_db)):
     入参：
     {
       "product_id": 1,
-      "reference_urls": [...],     // 兼容字段, Opus 仅文生图, 忽略参考图
+      "reference_urls": [...],     // 兼容字段, 已采集图自动作参考, 这里可显式覆盖
       "style_preset": "white_bg",  // 见 image_gen.STYLE_PRESETS
       "custom_prompt": "",
       "custom_prompts": [...],     // 可选: 多条完整英文 prompt, 优先于角色预设
       "n_images": 5,
-      "sku_id": "sku_xxx"          // 可选: 生成的图打上该 sku_id 标签
+      "sku_id": "sku_xxx",         // 可选: 生成的图打上该 sku_id 标签
+      "model": "gpt-image-2",      // 可选: gpt-image-2 / nano-banana-pro / nano-banana-2-lite / nano-banana-pro-cl
+      "use_reference": true,       // 可选: 用商品采集图作参考(图生图)
+      "resolution": "1K",          // 可选: 1K / 2K / 4K
+      "optimize_chinese_text": false,  // 可选: 仅 nano-banana-pro 生效
+      "reference_images": [...]    // 可选: 显式参考图(URL/DataURI), 覆盖自动采集
     }
     """
     import json as _json
@@ -196,6 +202,15 @@ async def generate_listing_v2(req: Request, db: Session = Depends(get_db)):
         custom_prompts=data.get("custom_prompts"),
         n_images=data.get("n_images", 5),
         sku_id=data.get("sku_id"),
+        model=data.get("model") or image_gen.get_default_image_model(db),
+        use_reference=data.get("use_reference", True),
+        resolution=data.get("resolution", "1K"),
+        optimize_chinese_text=data.get("optimize_chinese_text", False),
+        reference_images=data.get("reference_images"),
+        # 上架页 AI 补图默认走「严格还原 + 一致性质检」，避免补出来的图不是这件商品
+        fidelity=data.get("fidelity", "strict"),
+        verify=data.get("verify", True),
+        min_score=data.get("min_score", 60),
     )
 
 
@@ -218,10 +233,10 @@ async def analyze_image(req: AnalyzeImageRequest, db: Session = Depends(get_db))
       "success": true,
       "features": [...], "target_audience": [...], "style_tags": [...],
       "seed_prompt": "英文生图提示词", "description": "...",
-      "interface": "default", "model": "gpt-4o-mini"
+      "interface": "default", "model": "claude-haiku-4-5-20251001"
     }
     """
-    from app.services.opus_client import get_opus_client
+    from app.services.opus_client import get_vision_client, VISION_API_KEY, VISION_BASE_URL
 
     images = req.images or []
     if not images:
@@ -246,7 +261,15 @@ async def analyze_image(req: AnalyzeImageRequest, db: Session = Depends(get_db))
         return {"success": False, "error": "图片格式不支持, 需含 b64_json 或 url"}
 
     interface = req.interface if req.interface in ("default", "opus") else "default"
-    client = get_opus_client()
+    # 视觉分析默认与文本共用 wawapii (opus_api_key / opus_base_url, Claude 系列原生支持视觉);
+    # 若 settings 表单独配置了 vision_api_key / vision_base_url 则优先使用 (可选独立视觉端点).
+    cfg = {}
+    for key in ("vision_api_key", "vision_base_url", "opus_api_key", "opus_base_url"):
+        s = db.query(SettingsModel).filter(SettingsModel.key == key).first()
+        cfg[key] = s.value if s and s.value else ""
+    v_key = cfg.get("vision_api_key") or cfg.get("opus_api_key") or VISION_API_KEY
+    v_url = cfg.get("vision_base_url") or cfg.get("opus_base_url") or VISION_BASE_URL
+    client = get_vision_client(api_key=v_key, base_url=v_url)
     try:
         result = await client.analyze_image(
             images=clean_images,

@@ -513,6 +513,7 @@ async def preview_ozon_payload(product_id: int, body: dict, db: Session = Depend
     if not product:
         raise HTTPException(status_code=404, detail="商品不存在")
 
+    settings = _settings_dict(db)
     apply_ozon_attribute_draft(product, body)  # 仅内存，不 commit
-    payload = _build_ozon_payload(product)
+    payload = _build_ozon_payload(product, settings)
     return {"success": True, "payload": payload}

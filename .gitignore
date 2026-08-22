@@ -22,6 +22,9 @@ frontend.log
 .env
 *.env
 *.local
+# 配置导出快照含明文 AK/SK 与各 AI 中转站 key，严禁入库
+settings_check.json
+settings_dump.json
 
 # ===== 数据库（含 Ozon 密钥，切勿入库）=====
 backend/data/*.db
@@ -33,6 +36,7 @@ backend/data/*.sqlite3
 
 # ===== 构建产物 =====
 dist/
+dist-check/
 build/
 *.tsbuildinfo
 
@@ -43,3 +47,5 @@ Thumbs.db
 # ===== 临时 / 缓存 =====
 .cache/
 .tmp/
+tmp_*.py
+outputs/

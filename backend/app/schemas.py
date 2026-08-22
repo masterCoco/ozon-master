@@ -89,6 +89,8 @@ class ProductResponse(BaseModel):
     title_ru_cn: Optional[str] = ""
     description_ru_cn: Optional[str] = ""
     keywords_cn: Optional[str] = ""
+    # 05 图片分析结果（供工作台回载、上架页标题生成为权威依据）
+    image_analysis: Optional[dict] = None
     created_at: datetime
     updated_at: datetime
 
@@ -178,8 +180,6 @@ class SettingsUpdate(BaseModel):
     default_margin: Optional[float] = None
     default_logistics: Optional[float] = None
     cookie_1688: Optional[str] = None
-    first_mile_method: Optional[str] = None
-    logistics_zone: Optional[str] = None
     packaging_cost_rub: Optional[float] = None
     ad_budget_pct: Optional[float] = None
     return_loss_pct: Optional[float] = None
@@ -215,8 +215,6 @@ class SettingsResponse(BaseModel):
     ai_model: str = "qwen-plus"
     ai_api_host: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     cookie_1688: str = ""
-    first_mile_method: str = "air_economy"
-    logistics_zone: str = "zone_1"
     packaging_cost_rub: float = 15.0
     ad_budget_pct: float = 5.0
     return_loss_pct: float = 4.0
@@ -224,6 +222,16 @@ class SettingsResponse(BaseModel):
     oss_access_key_secret: str = ""
     oss_bucket_name: str = "aabbcc-112233"
     oss_endpoint: str = "oss-cn-beijing.aliyuncs.com"
+    # Opus AI 工作台 (wawapii.com 中转站, Claude 系列模型)
+    opus_api_key: str = ""
+    opus_base_url: str = "https://wawapii.com/v1"
+    # 生图中转站 (visionary.beer, 与 Opus 互相独立)
+    image_api_key: str = ""
+    image_base_url: str = "https://api.visionary.beer/v1"
+    image_model: str = "gpt-image-2"
+    # 视觉分析中转站 (看图多模态, 与文本 wawapii 隔离; 默认 koozhan / Claude)
+    vision_api_key: str = ""
+    vision_base_url: str = "https://api.koozhan.com/v1"
     # 利润计算参数（对齐截图）
     per_item_commission_base: float = 15.0        # ③
     commission_exchange_rate: float = 0.0935      # ③

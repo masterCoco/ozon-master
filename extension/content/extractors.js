@@ -122,8 +122,19 @@ function _mergeJSData(data) {
     vat: _guessVat(_pick(offer, ["category", "catName", "leafCatName"]) || ""),
     // 运费模板（方案B骨架：多路径提取，沙箱不可达需用户贴 DUMP 校准）
     freight_tpl: _pickFreight(offer),
+    // 商品级预估运费（从底部购物栏抓取，作为 SKU 默认运费）
+    freight: _extractFreightFromDOM(),
     _source: "js-data",
   };
+
+  // 给没有独立 SKU 图的 variant 默认填充商品主图
+  if (result.variants.length && result.images.length) {
+    for (const v of result.variants) {
+      if (!v.image) v.image = result.images[0];
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -168,6 +179,16 @@ function _extractFromDOM() {
   const descEl = document.querySelector(".detail-desc, .desc-content, [class*='desc-content'], #desc-lazyload");
   const description_cn = descEl?.textContent?.trim()?.slice(0, 5000) || "";
 
+  // 商品级运费：从底部购物栏/页面文本抓取「另需运费(预估): ¥X」
+  const freight = _extractFreightFromDOM();
+
+  // 给没有独立 SKU 图的 variant 默认填充商品主图，保证 sidepanel 卡片能显示图
+  if (variants.length && images.length) {
+    for (const v of variants) {
+      if (!v.image) v.image = images[0];
+    }
+  }
+
   return {
     title,
     source_url: location.href,
@@ -185,8 +206,67 @@ function _extractFromDOM() {
     brand: _extractBrandFromSpecs(specs),
     category: "",
     description_cn,
+    freight,
     _source: "dom",
   };
+}
+
+// 从 1688 详情页 DOM 提取商品级运费（底部购物栏「另需运费(预估): ¥X」）
+function _extractFreightFromDOM() {
+  // 1) 先找包含「另需运费」的最小容器
+  const candidates = [];
+  const selectors = [
+    "[class*='sku-info-summary']",
+    "[class*='sku-summary']",
+    "[class*='sku-bar']",
+    "[class*='bottom-bar']",
+    ".offer-bottom-bar",
+    "#J_SkuSummary",
+    ".module-sku .sku-info-summary",
+  ];
+  for (const sel of selectors) {
+    try {
+      const els = document.querySelectorAll(sel);
+      for (const el of els) {
+        const t = el.textContent || "";
+        if (/另需运费|商品价格|已选/i.test(t)) {
+          candidates.push(el);
+        }
+      }
+    } catch (e) {}
+  }
+  // 2) 从候选元素文本解析
+  for (const el of candidates) {
+    const t = (el.textContent || "").replace(/\s+/g, " ").trim();
+    const m = t.match(/另需运费\s*[(（]?\s*预估\s*[)）]?\s*[：:]\s*[¥￥]?\s*([\d.]+)/i)
+      || t.match(/运费\s*[(（]?\s*预估\s*[)）]?\s*[：:]\s*[¥￥]?\s*([\d.]+)/i)
+      || t.match(/运费\s*[¥￥]?\s*([\d.]+)/i);
+    if (m) {
+      const v = parseFloat(m[1]);
+      if (v > 0 && v < 10000) return v;
+    }
+  }
+  // 3) 兜底：TreeWalker 找文本节点
+  try {
+    const walker = document.createTreeWalker(
+      document.body,
+      NodeFilter.SHOW_TEXT,
+      { acceptNode: (n) => /另需运费|运费\s*预估/i.test(n.textContent) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT }
+    );
+    while (walker.nextNode()) {
+      const parent = walker.currentNode.parentElement;
+      if (!parent) continue;
+      const t = (parent.textContent || "").replace(/\s+/g, " ").trim();
+      const m = t.match(/另需运费\s*[(（]?\s*预估\s*[)）]?\s*[：:]\s*[¥￥]?\s*([\d.]+)/i)
+        || t.match(/运费\s*[(（]?\s*预估\s*[)）]?\s*[：:]\s*[¥￥]?\s*([\d.]+)/i)
+        || t.match(/运费\s*[¥￥]?\s*([\d.]+)/i);
+      if (m) {
+        const v = parseFloat(m[1]);
+        if (v > 0 && v < 10000) return v;
+      }
+    }
+  } catch (e) {}
+  return 0;
 }
 
 function _pick(obj, paths) {
@@ -204,6 +284,44 @@ function _pick(obj, paths) {
     if (ok && cur != null && cur !== "") return cur;
   }
   return null;
+}
+
+// 判断一段文本是否只是库存/价格/数量信息，而不是规格名
+function _looksLikeStockOrPriceRow(text) {
+  if (!text || text.length < 2) return true;
+  const t = text.replace(/\s+/g, "");
+  // 纯数字+件/个/套/库存/可售
+  if (/^[\d,]+(件|个|套|库存|可售)?$/.test(t)) return true;
+  // 只有价格
+  if (/^[\d.]+$/.test(t)) return true;
+  if (/^(¥|￥)?[\d.]+$/.test(t)) return true;
+  return false;
+}
+
+// 判断一行文本是否只是库存/价格/数量汇总（用于过滤 SKU 表格中的汇总行）
+function _rowIsStockOrPriceSummary(rowText) {
+  if (!rowText) return true;
+  const t = rowText.replace(/\s+/g, "");
+  // 整行只剩 "库存N件" / "¥15.5" / "15.5" / "498件" 等
+  if (/^(库存|可售|存货)?\d+[件个套]?(库存|可售|存货)?$/.test(t)) return true;
+  if (/^(¥|￥)?\d+(\.\d+)?$/.test(t)) return true;
+  if (/^\d+(\.\d+)?(元)?$/.test(t)) return true;
+  return false;
+}
+
+// 清洗规格文本：去掉营销长描述、尺码前后的冗余形容词
+function _cleanSpecToken(text) {
+  if (!text) return "";
+  let s = String(text).trim();
+  // 去掉 "前显胸大-后秀性感" / "前显胸大-后秀性感大露背" 这类营销后缀
+  s = s.replace(/[\s\-—_]+前显.*?(后秀|性感|聚拢|舒适|无痕|美背|露背).*?$/g, "");
+  // 去掉 "库存N件"
+  s = s.replace(/库存\d+[件个套]?/g, "");
+  // 去掉纯价格
+  s = s.replace(/(¥|￥)\s*[\d.]+/g, "");
+  // 去掉首尾常见垃圾词
+  s = s.replace(/^(规格|型号|款式|颜色|尺码|尺寸|货号)[:：]/, "");
+  return s.trim();
 }
 
 /**
@@ -228,6 +346,8 @@ function _normalizeSpec(spec) {
     x = x.replace(/^[^:：]*[:：]\s*/, "");
     // 去掉 【】[] () 包裹
     x = x.replace(/[【】[\]()（）]/g, "");
+    // 清洗营销后缀、库存、价格
+    x = _cleanSpecToken(x);
     // 压掉内部多余空格
     x = x.replace(/\s+/g, " ").trim();
     return x;
@@ -235,8 +355,190 @@ function _normalizeSpec(spec) {
   return tokens.join(" / ");
 }
 
+// 判断 spec 是否像颜色维度（只取值，不含前缀）
+function _looksLikeColorSpec(specText) {
+  if (!specText) return false;
+  const colorWords = /^(肤色|黑色|白色|咖色|红色|蓝色|绿色|黄色|紫色|粉色|灰色|棕色|褐色|橙色|米色|金色|银色|彩色|多色|纯色|透明|花色|图案)$/;
+  // 包含常见颜色字且不含尺码数字
+  if (colorWords.test(specText)) return true;
+  if (/[黑白红蓝绿黄紫粉灰棕褐橙米金银]|纯色|花色|肤色|咖色/.test(specText) && !/[SMLXL]|\d{2,}/.test(specText)) {
+    return true;
+  }
+  return false;
+}
+
+// 宽松判断：只要文本里出现颜色词（可带前后缀），就认为是颜色相关
+function _containsColorWord(text) {
+  if (!text) return false;
+  return /[黑白红蓝绿黄紫粉灰棕褐橙米金银]|纯色|花色|肤色|咖色/.test(text);
+}
+
+// 判断 spec 是否像尺码维度
+function _looksLikeSizeSpec(specText) {
+  if (!specText) return false;
+  // 尺码特征：S/M/L/XL/XXL/XXXL 或 数字+码/杯 等
+  if (/\b(S|M|L|XL|XXL|XXXL|XS|XXS)\b/.test(specText)) return true;
+  if (/\d{2,}\s*[\/\-]\s*\d+[A-Z]?/.test(specText)) return true;
+  if (/[码号尺]/.test(specText) && /\d/.test(specText)) return true;
+  return false;
+}
+
+// 从页面顶部颜色/颜色分类区提取颜色维度（名称 + 图片）
+function _extractColorOptionsFromDOM() {
+  const colors = [];
+  const seen = new Set();
+
+  // 优先：标准颜色列表容器
+  const selectors = [
+    "[class*='color-list']",
+    "[class*='colorList']",
+    "[class*='color-sku']",
+    "[class*='sku-color']",
+    "[class*='prop'][class*='color']",
+    "[class*='sku-prop'][class*='color']",
+    "[class*='sku'][class*='color']",
+  ];
+  for (const sel of selectors) {
+    const container = document.querySelector(sel);
+    if (!container) continue;
+    const items = container.querySelectorAll("[data-value], [data-color], .item, li, span, div[role='button']");
+    for (const item of items) {
+      const text = (item.textContent || "").trim();
+      const imgEl = item.querySelector("img");
+      const imgSrc = imgEl?.getAttribute("src") || imgEl?.getAttribute("data-src") || imgEl?.getAttribute("data-lazyload-src") || "";
+      if (!text || text.length > 30 || text.includes("¥") || seen.has(text)) continue;
+      seen.add(text);
+      colors.push({ name: text, image: _normalizeImgUrl(imgSrc) });
+    }
+    if (colors.length >= 2) return colors;
+  }
+
+  // 兜底：扫描「颜色/颜色分类」标签，取同容器内的选项
+  for (const label of document.querySelectorAll("[class*='prop-name'], [class*='attr-name'], label, dt, .name, [class*='title']")) {
+    const t = (label.textContent || "").trim();
+    if (!/颜色|颜色分类|colour|color/i.test(t)) continue;
+    const container = label.closest("[class*='prop'], [class*='attr'], [class*='sku']") || label.parentElement;
+    if (!container) continue;
+    const items = container.querySelectorAll("[data-value], [data-color], .item, li, span, img, div[role='button']");
+    for (const item of items) {
+      const text = (item.textContent || "").trim();
+      const imgEl = item.tagName === "IMG" ? item : item.querySelector("img");
+      const imgSrc = imgEl?.getAttribute("src") || imgEl?.getAttribute("data-src") || imgEl?.getAttribute("data-lazyload-src") || "";
+      if (!text || text.length > 30 || text === t || text.includes("¥") || seen.has(text)) continue;
+      seen.add(text);
+      colors.push({ name: text, image: _normalizeImgUrl(imgSrc) });
+    }
+    if (colors.length >= 2) return colors;
+  }
+
+  return colors;
+}
+
+// 从 1688 新版「展开式 SKU 列表」提取当前可见 SKU
+// 截图结构：.expand-view-list > .expand-view-item，
+// 每个 item 含 .item-label（规格名，带 title 属性）、.item-price-stock（价格/库存）
+// 这是用户当前选中颜色下可见的真实购买选项，优先级高于完整 ant-table 组合表。
+function _extractExpandViewSkus() {
+  const variants = [];
+  const seen = new Set();
+
+  const containers = document.querySelectorAll(
+    ".expand-view-list, [class*='expand-view-list'], [class*='expandViewList']"
+  );
+  for (const container of containers) {
+    const items = container.querySelectorAll(
+      ".expand-view-item, [class*='expand-view-item'], [class*='expandViewItem']"
+    );
+    for (const item of items) {
+      const labelEl = item.querySelector(".item-label, [class*='item-label'], [class*='itemLabel']");
+      const spec = (labelEl?.getAttribute("title") || labelEl?.textContent || "").trim();
+      if (!spec || _rowIsStockOrPriceSummary(spec)) continue;
+      const normSpec = _normalizeSpec(spec);
+      if (!normSpec || seen.has(normSpec)) continue;
+      seen.add(normSpec);
+
+      const itemText = item.textContent || "";
+
+      // 价格：优先第一个含 ¥ 的 .item-price-stock
+      let price = 0;
+      const priceEls = item.querySelectorAll(".item-price-stock, [class*='item-price-stock']");
+      for (const el of priceEls) {
+        const pm = (el.textContent || "").match(/¥\s*([\d.]+)/);
+        if (pm) { price = parseFloat(pm[1]); break; }
+      }
+      if (!price) {
+        const pm = itemText.match(/¥\s*([\d.]+)/);
+        if (pm) price = parseFloat(pm[1]);
+      }
+
+      // 库存
+      let stock = 0;
+      const sm = itemText.match(/库存\s*(\d[\d,]*)/);
+      if (sm) stock = parseInt(sm[1].replace(/,/g, ""), 10) || 0;
+
+      variants.push({
+        sku_id: _stableSkuId(normSpec),
+        spec,
+        spec_text: normSpec,
+        price,
+        stock,
+        weight: 0,
+        image: "",
+        price_ladder: [],
+        _source: "expand-view",
+      });
+    }
+  }
+
+  return variants;
+}
+
+// 把尺码 SKU 表格按页面顶部颜色选择器合并成「颜色主规格 SKU」
+// 1688 某些商品视觉上是「顶部颜色选择器 + 下方尺码范围表」，用户只把颜色当主 SKU，
+// 尺码作为该颜色下的可选范围。因此生成 colorOptions.length 个 SKU，
+// 每个 SKU 的 spec 为「颜色:颜色名 / 尺码:XL/S/M/L...」，价格/库存合并。
+function _combineColorWithSizeVariants(colorOptions, sizeVariants) {
+  if (!colorOptions || !colorOptions.length || !sizeVariants || !sizeVariants.length) return sizeVariants || [];
+
+  // 颜色 × 尺码 笛卡尔积：每个组合生成一个独立 SKU
+  const combined = [];
+  for (const color of colorOptions) {
+    for (const sv of sizeVariants) {
+      const sizePart = (sv.spec_text || sv.spec || "").replace(/^颜色[^:：]*[:：]\s*/i, "").replace(/^尺码[^:：]*[:：]\s*/i, "").trim();
+      const spec = sizePart ? `${color.name} / ${sizePart}` : color.name;
+      const normSpec = _normalizeSpec(spec);
+      if (!normSpec) continue;
+      combined.push({
+        sku_id: _stableSkuId(normSpec),
+        spec,
+        spec_text: normSpec,
+        price: sv.price || 0,
+        stock: sv.stock || 0,
+        weight: sv.weight || 0,
+        image: _normalizeImgUrl(color.image || sv.image || ""),
+        price_ladder: sv.price_ladder || [],
+      });
+    }
+  }
+  return combined;
+}
+
+// 清洗尺码营销后缀：'S 32/70AB杯 前显胸大-后秀性感大露背' -> 'S 32/70AB杯'
+function _stripMarketingSuffix(sizeText) {
+  if (!sizeText) return sizeText;
+  // 含 '杯' 的文胸类：保留到 '杯' 字为止（杯字后是营销描述）
+  const cup = sizeText.match(/^.*?杯/);
+  if (cup) return cup[0].trim();
+  // 普通尺码：保留开头的 S/M/L/XL + 数字/字母部分，去掉中文营销后缀
+  const m = sizeText.match(/^([SMLXL]+\s*[\d./A-Za-z]*)/i);
+  if (m) return m[1].trim();
+  // 兜底：去掉第一个中文字符及其后的所有内容
+  const cjk = sizeText.match(/^([^\u4e00-\u9fa5]+)/);
+  return cjk ? cjk[1].trim() : sizeText;
+}
+
 // 基于归一化 spec 生成稳定 sku_id（解决"价格错位"根因）
-// 笛卡尔积合成/兜底路径没有真实 skuId 时，用 spec 的稳定 hash 代替 combo_i，
+// 兜底路径没有真实 skuId 时，用 spec 的稳定 hash 代替 combo_i，
 // 保证同一规格每次采集 id 一致，sidepanel 联动/输入框 key 才不会串位。
 function _stableSkuId(spec) {
   const s = _normalizeSpec(spec);
@@ -658,21 +960,56 @@ function _extractImagesFromDOM() {
   return images.slice(0, 12);
 }
 
+/**
+ * 从 table 的一行提取所有 key-value 对。
+ * 兼容 2 列（key|value）和 4/6 列（key|value|key|value...）布局，
+ * 1688 新版商品属性表常用 4 列：款式/大露背 | 面料名称/锦纶。
+ */
+function _extractPairsFromRow(tr) {
+  const pairs = [];
+  const cells = [...tr.querySelectorAll("td, th")].filter((c) => c && c.textContent != null);
+  // 去掉行首/行尾空白单元格
+  while (cells.length && !(cells[0].textContent || "").trim()) cells.shift();
+  while (cells.length && !(cells[cells.length - 1].textContent || "").trim()) cells.pop();
+
+  if (cells.length < 2) return pairs;
+
+  // 3 列特殊处理：常见 [参数项, 参数值, 单位] 或 [标题, key, value]
+  // 优先按 "第1列像 header / 后两列像 key-value" 识别
+  if (cells.length === 3) {
+    const c0 = (cells[0].textContent || "").trim();
+    const c1 = (cells[1].textContent || "").trim();
+    const c2 = (cells[2].textContent || "").trim();
+    if (c1 && c2 && c1 !== c2 && c1.length < 30 && c2.length < 200) {
+      // 若第1列是空/短/通用标题，则取 (c1,c2)
+      if (!c0 || c0.length <= 4 || /项目|参数|属性|item|property/i.test(c0)) {
+        pairs.push([c1, c2]);
+        return pairs;
+      }
+    }
+  }
+
+  // 偶数列：按 (0,1),(2,3)... 成对提取
+  for (let i = 0; i + 1 < cells.length; i += 2) {
+    const k = (cells[i].textContent || "").trim();
+    const v = (cells[i + 1].textContent || "").trim();
+    if (k && v && k !== v && k.length < 30 && v.length < 200) {
+      pairs.push([k, v]);
+    }
+  }
+  return pairs;
+}
+
 function _extractSpecsFromDOM() {
   const specs = {};
 
-  // ===== 模式 A：标准 td/th 结构（key 在第1列，value 在第2列）=====
+  // ===== 模式 A：标准 td/th 结构（支持 2/4/6 列 key-value 布局）=====
   const tdRows = document.querySelectorAll(
-    ".attrs table tr, .attribute-list tr, [class*='attr-list'] tr, .obj-level3-content tr, .attribute-content tr"
+    ".attrs table tr, .attribute-list tr, [class*='attr-list'] tr, .obj-level3-content tr, .attribute-content tr, [class*='ant-table-tbody'] tr"
   );
   for (const tr of tdRows) {
-    const cells = tr.querySelectorAll("td, th");
-    if (cells.length >= 2) {
-      const k = cells[0].textContent?.trim() || "";
-      const v = cells[1].textContent?.trim() || "";
-      if (k && v && k !== v && k.length < 30 && v.length < 200) {
-        specs[k] = v;
-      }
+    for (const [k, v] of _extractPairsFromRow(tr)) {
+      specs[k] = v;
     }
   }
   if (Object.keys(specs).length > 0) return specs;
@@ -691,7 +1028,22 @@ function _extractSpecsFromDOM() {
   }
   if (Object.keys(specs).length > 0) return specs;
 
-  // ===== 模式 C：key/value 分行（无 td 结构）=====
+  // ===== 模式 C：兜底扫描所有 table，但排除明显是 SKU 价格表的 =====
+  for (const table of document.querySelectorAll("table")) {
+    const headerText = (table.querySelector("thead")?.textContent || table.rows[0]?.textContent || "").trim();
+    // SKU 表特征：含价格/库存/批发/数量等列，跳过
+    if (/价格|单价|批发价|库存|数量|起批|件数|¥/.test(headerText)) continue;
+    for (const tr of table.querySelectorAll("tr")) {
+      for (const [k, v] of _extractPairsFromRow(tr)) {
+        if (/价格|单价|库存|数量|起批|¥/.test(k)) continue;
+        specs[k] = v;
+      }
+    }
+    if (Object.keys(specs).length >= 3) break; // 已拿到足够属性
+  }
+  if (Object.keys(specs).length > 0) return specs;
+
+  // ===== 模式 D：key/value 分行（无 td 结构）=====
   // 从所有 tr 中找，key 是单独一行的下一个 tr 是 value
   const allTrs = [...document.querySelectorAll("table tr")];
   for (let i = 0; i < allTrs.length - 1; i++) {
@@ -714,11 +1066,13 @@ function _extractSpecsFromDOM() {
 // 1688 新版 SKU 表格是 ant-table，虚拟滚动导致 DOM 里 tbody 为空，
 // 但 React 内部 state.dataSource 持有全部行（不受渲染影响）。
 // 遍历 fiber 树找到带 dataSource 数组的节点，即可拿全 11 个 SKU。
-function _extractAntTableDataSource() {
+function _extractAntTableDataSource(startElOverride) {
   // 候选起点：标准 .ant-table 容器 / thead / cell / 工业品(industry-pro)表格 / 任意 table
   // 1688 工业品频道用 industry-pro- 前缀 class，容器不一定是标准 .ant-table，
   // 所以起点放宽到 thead/cell/table，再沿 fiber 链双向找 dataSource。
+  // 优先使用调用方已选中的 SKU 表（避免误用规格参数表的 fiber）。
   const startEl =
+    startElOverride ||
     document.querySelector(".ant-table") ||
     document.querySelector(".ant-table-thead") ||
     document.querySelector(".ant-table-cell") ||
@@ -783,16 +1137,17 @@ function _variantsFromAntDataSource(ds) {
   if (!ds || !Array.isArray(ds.rows) || ds.rows.length === 0) return [];
   const { rows, columns } = ds;
 
-  // 从 columns 定位 价格列 / 库存列 / 规格列(dataIndex)
-  let priceIdx = null, stockIdx = null;
+  // 从 columns 定位 价格列 / 库存列 / 重量列 / 规格列(dataIndex)
+  let priceIdx = null, stockIdx = null, weightIdx = null;
   const specIdxs = [];
   if (Array.isArray(columns)) {
     for (const col of columns) {
       const title = _reactText(col.title || col.dataIndex || col.key || "");
       if (/价格|单价|批发价|售价|参考价/.test(title) && priceIdx == null) priceIdx = col.dataIndex;
       else if (/库存|可售|存货|数量/.test(title) && stockIdx == null) stockIdx = col.dataIndex;
+      else if (/重量|weight|克重|净重/.test(title) && weightIdx == null) weightIdx = col.dataIndex;
       // 规格列需排除 价格/阶梯/起批/ladder/数量/图 等干扰列，否则阶梯价文本会被误当成规格
-      // 注意：尺寸/重量 是真实 SKU 维度，不能排除（否则规格会丢掉「尺寸」）
+      // 注意：尺寸 是真实 SKU 维度，不能排除（否则规格会丢掉「尺寸」）
       else if (title && !/操作|图片|图|重量|价格|单价|批发|售价|参考|阶梯|起批|ladder|数量|件数|库存|可售|存货/.test(title)) specIdxs.push(col.dataIndex);
     }
   }
@@ -801,6 +1156,10 @@ function _variantsFromAntDataSource(ds) {
   for (const row of rows) {
     if (typeof row !== "object" || row === null) continue;
     const rowKeys = Object.keys(row);
+
+    // 先算整行文本，用于过滤库存/价格汇总行
+    const rowText = rowKeys.map(k => _reactText(row[k])).join(" ");
+    if (_rowIsStockOrPriceSummary(rowText)) continue;
 
     // 规格：优先按已识别的规格列拼起来（颜色 / 尺寸 组合），否则退化为第一个像规格的键
     let spec = "";
@@ -814,6 +1173,11 @@ function _variantsFromAntDataSource(ds) {
       });
       spec = key ? _reactText(row[key]).trim() : "";
     }
+    // 过滤库存/价格行，且清洗规格
+    if (!spec || _rowIsStockOrPriceSummary(spec)) continue;
+
+    // 进一步拆分规格中的库存/价格污染（例如 spec 里混进了 "库存498件"）
+    spec = spec.split(" / ").map(t => _cleanSpecToken(t)).filter(t => !_looksLikeStockOrPriceRow(t) && t.length > 0).join(" / ");
     if (!spec) continue;
 
     // 价格：优先价格列 → 整行扫 ¥ → 再看键名含 price 的字段
@@ -874,13 +1238,30 @@ function _variantsFromAntDataSource(ds) {
       }
     }
 
+    // 重量(g)：优先 weightIdx 列，否则扫行内 "100g" / "0.1kg"
+    let weight = 0;
+    if (weightIdx != null) {
+      const wm = _reactText(row[weightIdx]).match(/(\d+(?:\.\d+)?)/);
+      if (wm) weight = parseFloat(wm[1]);
+    }
+    if (!weight) {
+      for (const k of rowKeys) {
+        if (/weight|重量|克重|净重/i.test(k)) {
+          const wm = _reactText(row[k]).match(/(\d+(?:\.\d+)?)/);
+          if (wm) { weight = parseFloat(wm[1]); break; }
+        }
+      }
+    }
+
     const normSpec = _normalizeSpec(spec);
+    if (!normSpec) continue;
     variants.push({
       sku_id: realSkuId || _stableSkuId(normSpec),
       spec,
       spec_text: normSpec,
       price,
       stock,
+      weight,
       image,
       price_ladder: priceLadder.slice(0, 5),
     });
@@ -962,6 +1343,82 @@ function _extractIndustrialPriceStock() {
   return { price, stock };
 }
 
+// 从页面多个 ant-table 中挑选真正的 SKU 表（而非规格参数表）
+// 关键区分：
+//  - 规格参数表：2 列（参数项|参数值），「颜色」行把全部颜色用顿号拼成一个单元格（"前扣式露背--肤色、前扣式露背--黑色…"）
+//  - SKU 表：3+ 列（颜色|尺码|重量/价格/库存），每行一个「颜色+尺码」组合，行数=组合数（通常 ≥4）
+function _selectSkuTable() {
+  // 候选范围：优先 .ant-table 内的 table，再补充页面所有 <table>，
+  // 因为 1688 真实 SKU 表有时不包在 .ant-table 容器里（实测为 ms-track 容器）。
+  const antContainers = [...document.querySelectorAll(".ant-table")];
+  const antTables = antContainers.map((at) => at.querySelector("table") || at);
+  const allTables = [...document.querySelectorAll("table")];
+  const candidates = [...new Set([...antTables, ...allTables])];
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
+
+  let best = null, bestScore = -1;
+  for (const tableEl of candidates) {
+    if (!tableEl) continue;
+    const thead = tableEl.querySelector("thead");
+    const headerCells = thead
+      ? [...thead.querySelectorAll("td, th")]
+      : [...tableEl.querySelectorAll("tr")].slice(0, 1).flatMap((r) => [...r.querySelectorAll("td, th")]);
+    const headerText = headerCells.map((c) => (c.textContent || "").trim()).join(" ");
+    const rows = [...tableEl.querySelectorAll("tbody tr")];
+    if (rows.length < 2) continue;
+    const colCount = headerCells.length || (rows[0] ? rows[0].querySelectorAll("td, th").length : 0);
+
+    let score = 0;
+    const hasColor = /颜色|颜色分类|colour|color/i.test(headerText);
+    const hasSize = /尺码|尺寸|size|规格|型号/i.test(headerText);
+    if (hasColor && hasSize) score += 20;        // 强信号：颜色+尺码 双维度
+    if (/价格|单价|批发价|售价/i.test(headerText)) score += 6;
+    if (/库存|可售|数量|件/i.test(headerText)) score += 4;
+    if (/重量|weight/i.test(headerText)) score += 2;
+    if (colCount >= 3) score += 3;
+    score += Math.min(rows.length, 25);           // 行数多 = 组合多
+
+    // 排除参数表：某行第二列把多个值用顿号拼一起（"前扣式露背--肤色、前扣式露背--黑色…"）
+    let isParamTable = false;
+    for (const r of rows) {
+      const cells = [...r.querySelectorAll("td, th")].map((c) => (c.textContent || "").trim());
+      if (cells[1] && cells[1].includes("、") && (cells[1].match(/--/g) || []).length >= 2) {
+        isParamTable = true; break;
+      }
+    }
+    if (isParamTable) score -= 40;
+
+    // 排除 2 列属性表（产地/品牌/货号…）
+    if (colCount <= 2) {
+      const firstCol = rows.map((r) => (r.querySelector("td, th")?.textContent || "").trim());
+      if (firstCol.some((t) => /产地|品牌|货号|面料|材质|上市|风格|功能|是否|主面料/.test(t))) score -= 30;
+    }
+
+    if (score > bestScore) { bestScore = score; best = tableEl; }
+  }
+  return best;
+}
+
+// 从页面主价格区提取统一价（某些 1688 页 SKU 表无价格列，价格挂在 mainPrice 上，如 "¥ 15 .50"）
+function _extractMainPrice() {
+  try {
+    const el = document.querySelector('#mainPrice, [data-module="od_main_price"]');
+    if (el) {
+      const t = el.textContent || "";
+      // 允许 "¥ 15 .50"（数字间有空格），但小数位限制 1-2 位，
+      // 避免把 "¥15.50" + "1件起批" 误拼成 15.501。
+      const m = t.match(/¥\s*(\d+(?:\s*\.\s*\d{1,2})?)/);
+      if (m) {
+        const cleaned = m[1].replace(/\s+/g, "");
+        const p = parseFloat(cleaned);
+        if (p > 0) return p;
+      }
+    }
+  } catch (e) { /* ignore */ }
+  return 0;
+}
+
 function _extractVariantsFromDOM() {
   const variants = [];
   const seen = new Set();
@@ -1005,70 +1462,95 @@ function _extractVariantsFromDOM() {
   // ===== 0. Ant Design Table 虚拟滚动处理（最高优先级）=====
   // 1688 新版用 ant-table 渲染 SKU 表格，初始 DOM 只有 <thead> 无 <tbody>
   // 策略：(a) 滚动触发表格渲染全部行 (b) 从 React Fiber 提取 (c) 从属性选择区合成
-  const antTable = document.querySelector(".ant-table-thead");
-  if (antTable) {
-    const tableEl = antTable.closest("table");
-    if (tableEl) {
-      // 0a. 尝试滚动表格容器触发虚拟滚动渲染全部行
+  // ===== 0. Ant Design Table 虚拟滚动处理（最高优先级）=====
+  // 1688 页面可能存在多个 ant-table（规格参数表 + 真实 SKU 表），
+  // 必须先用 _selectSkuTable 选对「SKU 表」，否则会把参数表的「颜色/尺码」属性行误当成 SKU。
+  const skuTable = _selectSkuTable();
+  if (skuTable) {
+    const tableEl = skuTable;
+    // 0a. 尝试滚动表格容器触发虚拟滚动渲染全部行
+    try {
       const scrollContainer = tableEl.closest(".ant-table-body") || tableEl.parentElement;
-      if (scrollContainer) {
-        try {
-          const oldScroll = scrollContainer.scrollTop;
-          scrollContainer.scrollTop = 999999; // 滚到底部
-          // 等待一帧让 React 渲染新行
-        } catch (e) { /* 滚动可能失败 */ }
-      }
+      if (scrollContainer) scrollContainer.scrollTop = 999999; // 滚到底部
+    } catch (e) { /* 滚动可能失败 */ }
 
-      // 0b. 滚动后重新读取 tbody 行
-      const tbodyRows = tableEl.querySelectorAll("tbody tr");
-      if (tbodyRows.length >= 2) {
-        // 有数据行了，走标准解析
-        const headerCells = [...(tableEl.querySelector("thead")?.querySelectorAll("td, th") || [])];
-        let priceColIdx = -1;
-        headerCells.forEach((c, i) => {
-          const ht = (c.textContent || "").trim();
-          if (/价格|单价|批发价|售价/.test(ht) && priceColIdx === -1) priceColIdx = i;
+    // 0b. 滚动后重新读取 tbody 行
+    const tbodyRows = tableEl.querySelectorAll("tbody tr");
+    if (tbodyRows.length >= 2) {
+      const headerCells = [...(tableEl.querySelector("thead")?.querySelectorAll("td, th") || [])];
+      // 定位列索引
+      let colorColIdx = -1, sizeColIdx = -1, priceColIdx = -1, stockColIdx = -1, weightColIdx = -1;
+      headerCells.forEach((c, i) => {
+        const ht = (c.textContent || "").trim();
+        if (/颜色|颜色分类|colour|color/i.test(ht) && colorColIdx === -1) colorColIdx = i;
+        else if (/尺码|尺寸|size|规格|型号/i.test(ht) && sizeColIdx === -1) sizeColIdx = i;
+        else if (/价格|单价|批发价|售价/i.test(ht) && priceColIdx === -1) priceColIdx = i;
+        else if (/库存|可售|数量|件/i.test(ht) && stockColIdx === -1) stockColIdx = i;
+        else if (/重量|weight|克重|净重/i.test(ht) && weightColIdx === -1) weightColIdx = i;
+      });
+      // 表头无明确列名时按位置推断：第0列=颜色，第1列=尺码
+      if (colorColIdx === -1 && headerCells.length > 0) colorColIdx = 0;
+      if (sizeColIdx === -1 && headerCells.length > 1) sizeColIdx = 1;
+
+      // SKU 表无价格列时，从页面主价格区取统一价
+      const mainPrice = _extractMainPrice();
+
+      for (const row of tbodyRows) {
+        const cells = [...row.querySelectorAll("td, th")];
+        if (cells.length < 2) continue;
+        const rowText = cells.map((c) => (c.textContent || "").trim()).join(" ");
+        if (_rowIsStockOrPriceSummary(rowText)) continue;
+
+        let colorVal = colorColIdx >= 0 && cells[colorColIdx] ? (cells[colorColIdx].textContent || "").trim() : "";
+        let sizeVal = sizeColIdx >= 0 && cells[sizeColIdx] ? (cells[sizeColIdx].textContent || "").trim() : "";
+        // 清洗：颜色「前扣式露背--肤色」->「肤色」；尺码「S 32/70AB杯 前显胸大-后秀性感大露背」->「S 32/70AB杯」
+        if (colorVal.includes("--")) colorVal = colorVal.split("--").pop().trim() || colorVal;
+        sizeVal = _stripMarketingSuffix(sizeVal) || sizeVal;
+        // 过滤参数表拼接行：颜色/尺码单元格含顿号拼接多个值
+        if (colorVal.includes("、") || sizeVal.includes("、")) continue;
+        if (!colorVal && !sizeVal) continue;
+
+        // 价格：优先价格列 → mainPrice
+        let price = 0;
+        if (priceColIdx >= 0 && cells[priceColIdx]) {
+          const pm = (cells[priceColIdx].textContent || "").match(/¥\s*([\d.]+)/) || (cells[priceColIdx].textContent || "").match(/([\d.]+)/);
+          if (pm) price = parseFloat(pm[1]);
+        }
+        if (!price) price = mainPrice;
+
+        // 库存
+        let stock = 0;
+        if (stockColIdx >= 0 && cells[stockColIdx]) {
+          const sm = (cells[stockColIdx].textContent || "").match(/(\d[\d,]*)/);
+          if (sm) stock = parseInt(sm[1].replace(/,/g, ""), 10) || 0;
+        }
+
+        // 重量(g)
+        let weight = 0;
+        if (weightColIdx >= 0 && cells[weightColIdx]) {
+          const wm = (cells[weightColIdx].textContent || "").match(/(\d+(?:\.\d+)?)/);
+          if (wm) weight = parseFloat(wm[1]);
+        }
+
+        const imgEl = row.querySelector("img");
+        const image = _normalizeImgUrl(imgEl?.getAttribute("src") || imgEl?.getAttribute("data-src") || "");
+
+        const spec = [colorVal, sizeVal].filter(Boolean).join(" / ");
+        const normSpec = _normalizeSpec(spec);
+        if (!normSpec || seen.has(normSpec)) continue;
+        seen.add(normSpec);
+        variants.push({
+          sku_id: _stableSkuId(normSpec),
+          spec,
+          spec_text: normSpec,
+          price,
+          stock,
+          weight,
+          image,
+          price_ladder: [],
         });
-        if (priceColIdx === -1) {
-          headerCells.forEach((c, i) => {
-            if (/参考价/.test((c.textContent || "").trim()) && priceColIdx === -1) priceColIdx = i;
-          });
-        }
-
-        for (const row of tbodyRows) {
-          const cells = [...row.querySelectorAll("td, th")];
-          if (cells.length < 2) continue;
-          const imgEl = row.querySelector("img");
-          let price = 0;
-          if (priceColIdx >= 0 && cells[priceColIdx]) {
-            const pm = (cells[priceColIdx].textContent || "").match(/¥\s*([\d.]+)/);
-            if (pm) price = parseFloat(pm[1]);
-          }
-          const specName = (cells[0].textContent || "").trim();
-          const attrParts = [];
-          cells.forEach((c, ci) => {
-            if (ci === 0) return;
-            if (priceColIdx >= 0 && ci >= priceColIdx) return;
-            const t = (c.textContent || "").trim();
-            if (!t || /库存|进货|数量|起批/.test(t) || /^¥|[\d.]+$/.test(t)) return;
-            attrParts.push(t);
-          });
-          const spec = [specName, ...attrParts].filter(Boolean).join(" / ");
-          const normSpec = _normalizeSpec(spec);
-          if (!normSpec || seen.has(normSpec)) continue;
-          seen.add(normSpec);
-          variants.push({
-            sku_id: _stableSkuId(normSpec),
-            spec,
-            spec_text: normSpec,
-            price,
-            stock: 0,
-            image: _normalizeImgUrl(imgEl?.getAttribute("src") || imgEl?.getAttribute("data-src") || ""),
-          });
-        }
-        // 注意：滚动在采集瞬间往往只渲染了部分行，不在此提前 return，
-        // 继续走下面的 React Fiber 提取补全全部 SKU
       }
+      // 滚动在采集瞬间可能只渲染了部分行，不提前 return，继续走 fiber 补全
     }
   }
 
@@ -1076,7 +1558,7 @@ function _extractVariantsFromDOM() {
   // 这是拿到全部 11 个 SKU 的最可靠路径：AntD Table 的 dataSource 持有完整行数据，
   // 与虚拟滚动渲染无关。
   try {
-    const ds = _extractAntTableDataSource();
+    const ds = _extractAntTableDataSource(skuTable);
     if (ds) {
       const fiberVariants = _variantsFromAntDataSource(ds);
       for (const fv of fiberVariants) {
@@ -1088,11 +1570,30 @@ function _extractVariantsFromDOM() {
     }
   } catch (e) { /* fiber 提取失败不影响后续路径 */ }
 
-  // 【关键兜底短路】只要 Fiber 拿到了 ≥1 个真实 SKU，直接返回——
-  // 工业品页面 0b 拿到的就是正确结果，后续 0c 笛卡尔积/1.6 全文兜底/路径 2 老版/路径 3 颜色
-  // 反而会把属性面板的 4 个 li（规格/尺码/长度/颜色）误当成 4 个独立 SKU。
-  // 短路所有兜底路径是当前最稳妥的策略。
-  if (variants.length >= 1) return variants;
+  // 若已从真实 SKU 表（颜色×尺码 组合表，本例 4×4=16 行）拿到规格行：
+  // 以这张 16 行表为基准生成 16 个独立 SKU（每个 = 一个颜色/尺码组合，带各自重量），
+  // 再用 .expand-view-list 里当前颜色的 4 行尺码补充价格/库存/图片（按尺码匹配，应用到该尺码的所有颜色组合）。
+  if (variants.length >= 1) {
+    const expandVariants = _extractExpandViewSkus();
+    if (expandVariants.length >= 1) {
+      for (const v of variants) {
+        const vSize = (v.spec_text || "").split(" / ").map(_stripMarketingSuffix).find((t) => _looksLikeSizeSpec(t))
+          || _stripMarketingSuffix(v.spec_text) || v.spec_text;
+        const match = expandVariants.find((ev) => {
+          const evSize = (ev.spec_text || "").split(" / ").map(_stripMarketingSuffix).find((t) => _looksLikeSizeSpec(t))
+            || _stripMarketingSuffix(ev.spec_text) || ev.spec_text;
+          return evSize && vSize && evSize === vSize;
+        });
+        if (match) {
+          if (match.price && !v.price) v.price = match.price;
+          if (match.stock && !v.stock) v.stock = match.stock;
+          if (match.image && !v.image) v.image = match.image;
+          if (match.price_ladder && match.price_ladder.length) v.price_ladder = match.price_ladder;
+        }
+      }
+    }
+    return variants;
+  }
 
   // ===== 0c. 属性选择区笛卡尔积合成（仅在前置路径都失败时的最后兜底）=====
   // 【关键修复】笛卡尔积会把"颜色×尺码"做成全组合，但 1688 真实页面里
@@ -1419,15 +1920,12 @@ function _findSkuTable() {
 }
 
 function _extractWeightFromDOM() {
-  // ===== 1. 优先从规格参数表（key/value 在同一 tr）=====
+  // ===== 1. 优先从规格参数表（支持 2/4/6 列 key-value 布局）=====
   const rows = document.querySelectorAll(
-    ".attrs table tr, .attribute-list tr, [class*='attr-list'] tr, .obj-level3-content tr, .attribute-content tr"
+    ".attrs table tr, .attribute-list tr, [class*='attr-list'] tr, .obj-level3-content tr, .attribute-content tr, [class*='ant-table-tbody'] tr, table tr"
   );
   for (const tr of rows) {
-    const cells = tr.querySelectorAll("td, th");
-    if (cells.length >= 2) {
-      const k = cells[0].textContent?.trim() || "";
-      const v = cells[1].textContent?.trim() || "";
+    for (const [k, v] of _extractPairsFromRow(tr)) {
       if (/^(毛重|净重|重量|包装重量|产品重量|商品重量|gross\s*weight|net\s*weight|weight)/i.test(k)) {
         const m = v.match(/(\d+(?:\.\d+)?)\s*(kg|千克|g|克|斤)/i);
         if (m) return _convertWeight(parseFloat(m[1]), m[2].toLowerCase());
@@ -1494,15 +1992,12 @@ function _convertWeight(num, unit) {
 }
 
 function _extractPackageSizeFromDOM() {
-  // ===== 1. 优先从规格参数表（tr 结构）精确提取 =====
+  // ===== 1. 优先从规格参数表（支持 2/4/6 列 key-value 布局）精确提取 =====
   const rows = document.querySelectorAll(
-    ".attrs table tr, .attribute-list tr, [class*='attr'] tr, .obj-level3-content tr, .attribute-content tr"
+    ".attrs table tr, .attribute-list tr, [class*='attr'] tr, .obj-level3-content tr, .attribute-content tr, [class*='ant-table-tbody'] tr, table tr"
   );
   for (const tr of rows) {
-    const cells = tr.querySelectorAll("td, th");
-    if (cells.length >= 2) {
-      const k = cells[0].textContent?.trim() || "";
-      const v = cells[1].textContent?.trim() || "";
+    for (const [k, v] of _extractPairsFromRow(tr)) {
       if (/^(包装尺寸|尺寸|产品规格|规格尺寸|product\s*size|dimensions?)/i.test(k)) {
         const m = v.match(/(\d+(?:\.\d+)?)\s*[×x*X]\s*(\d+(?:\.\d+)?)\s*[×x*X]\s*(\d+(?:\.\d+)?)\s*(cm|厘米|mm|毫米)?/i);
         if (m) return `${m[1]}×${m[2]}×${m[3]}${m[4] || "cm"}`;
@@ -1863,11 +2358,22 @@ if (typeof window !== "undefined") {
     defaultFreightTpl,
     _pickFreight,
     _extractAntTableDataSource,
+    _extractPairsFromRow,
+    _extractSpecsFromDOM,
+    _extractWeightFromDOM,
+    _extractPackageSizeFromDOM,
     _normalizeSpec,
     _stableSkuId,
     _mergeVariantLists,
     _variantKey,
     _variantsFromAntDataSource,
     _extractIndustrialPriceStock,
+    _extractColorOptionsFromDOM,
+    _combineColorWithSizeVariants,
+    _looksLikeColorSpec,
+    _looksLikeSizeSpec,
+    _containsColorWord,
+    _selectSkuTable,
+    _extractMainPrice,
   };
 }

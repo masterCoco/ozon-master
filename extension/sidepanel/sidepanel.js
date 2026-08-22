@@ -45,10 +45,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 // ====== 从 storage 读取 content script 采集的数据 ======
 async function tryLoadFromStorage() {
   try {
-    const r = await chrome.storage.local.get(["ozon_last_extract"]);
+    const r = await chrome.storage.local.get(["ozon_last_extract", "ozon_live_selection"]);
     if (r.ozon_last_extract) {
       spProduct = r.ozon_last_extract;
       onProductExtracted(spProduct);
+    }
+    // sidepanel 重开时，若 1688 页面已推来过实时选中数据，立即回填
+    if (r.ozon_live_selection) {
+      applyLiveSelection(r.ozon_live_selection);
     }
   } catch (e) {
     console.warn("[SP] storage read failed:", e);
@@ -59,9 +63,6 @@ async function tryLoadFromStorage() {
 async function saveToStorage(product) {
   if (product) await chrome.storage.local.set({ ozon_last_extract: product });
 }
-
-// 每个 SKU 的 AI 补充结果缓存（导入 + AI 补全后写入，渲染进卡片）
-let spSkuAI = {}; // sku_id -> { title_ru, description_ru, category, price_rub, ai_status, ready }
 
 // ====== 事件绑定 ======
 function bindEvents() {
@@ -118,11 +119,10 @@ async function handleClear() {
   spSelectedSkus = new Set();
   spSelectedImages = new Set();
   spSkuInputs = {};
-  spSkuAI = {};
   lastSyncedSkuId = null;
 
   // 重置 UI
-  const ids = ["productSection", "imageSection", "skuSection", "manualFillSection", "liveSection"];
+  const ids = ["productSection", "imageSection", "skuSection", "liveSection"];
   ids.forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.classList.add("hidden");
@@ -191,7 +191,6 @@ function onProductExtracted(p) {
   // SKU
   if (p.variants && p.variants.length > 0) {
     document.getElementById("skuSection").classList.remove("hidden");
-    document.getElementById("manualFillSection").classList.remove("hidden");
     p.variants.forEach(v => spSelectedSkus.add(v.sku_id));
     renderSkuList();
   }
@@ -236,14 +235,20 @@ function renderSkuList() {
     const thumb = v.image || "";
     const priceVal = (v.price != null && !isNaN(v.price)) ? v.price : "";
     const priceDisplay = priceVal ? parseFloat(priceVal).toFixed(2) : "";
-    // 从状态恢复之前填的值（如果有）
+    const weightVal = (v.weight != null && !isNaN(v.weight)) ? v.weight : "";
+    // 从状态恢复之前填的值（如果有）；否则用商品级运费作为默认值
+    // 注意：旧缓存可能是 ""，视为未填写，仍需fallback到默认值
     const prev = spSkuInputs[v.sku_id] || {};
-    const freightVal = prev.freightVal != null ? prev.freightVal : "";
-    const qtyVal = prev.qtyVal != null ? prev.qtyVal : 1;
-    const otherVal = prev.otherVal != null ? prev.otherVal : 0;
+    const defaultFreight = (spProduct && spProduct.freight > 0) ? spProduct.freight : 0;
+    const prevFreight = (prev.freightVal != null && prev.freightVal !== "") ? prev.freightVal : null;
+    const freightVal = prevFreight != null ? prevFreight : (defaultFreight > 0 ? defaultFreight : "");
+    const prevQty = (prev.qtyVal != null && prev.qtyVal !== "") ? prev.qtyVal : null;
+    const qtyVal = prevQty != null ? prevQty : 1;
+    const otherVal = (prev.otherVal != null && prev.otherVal !== "") ? prev.otherVal : 0;
 
     // 一张卡片 = 一套东西：图 + 规格 + 成本 + AI 结果 + 操作
-    console.log(`[OzonExt SP] 渲染 SKU #${idx}: sku_id=${v.sku_id}, spec=${v.spec_text || v.spec}, price=${priceVal}`);
+    console.log(`[OzonExt SP] 渲染 SKU #${idx}: sku_id=${v.sku_id}, spec=${v.spec_text || v.spec}, price=${priceVal}, weight=${weightVal}`);
+
     card.innerHTML = `
       <div class="sku-card-head">
         <div class="sku-check">${selected ? "\u2713" : ""}</div>
@@ -253,13 +258,25 @@ function renderSkuList() {
           ${priceDisplay ? `<div class="sku-price-tag">采集价<span class="price-val">${priceDisplay}</span>元</div>` : '<div class="sku-price-tag sku-no-price">未采集到价格 — 手填进价</div>'}
         </div>
       </div>
-      <div class="sku-card-body" style="background:#fee2e2;border-top:3px solid #dc2622;min-height:220px;">
-        <div class="sku-section-title">进货成本</div>
+      <div class="sku-card-body" style="background:#fee2e2;border-top:3px solid #dc2622;">
+        <div class="sku-section-title">SKU 基础信息</div>
         <div class="sku-fields">
+          <div class="sku-field">
+            <label>重量(g)</label>
+            <input type="number" class="sku-weight-input" value="${weightVal}" placeholder="克重" step="0.1" title="从 1688 SKU 表格采集的重量">
+          </div>
+          <div class="sku-field">
+            <label>库存(件)</label>
+            <input type="number" class="sku-stock-input" value="${v.stock || 0}" placeholder="库存" step="1" readonly title="从 1688 采集的库存">
+          </div>
           <div class="sku-field">
             <label>进价(元)</label>
             <input type="number" class="sku-price-input" value="${priceVal}" placeholder="0.00" step="0.01" title="1688 进货价">
           </div>
+        </div>
+
+        <div class="sku-section-title">进货成本</div>
+        <div class="sku-fields">
           <div class="sku-field">
             <label>运费(元)</label>
             <input type="number" class="sku-freight-input" value="${freightVal}" placeholder="国内运费" step="0.01">
@@ -268,7 +285,7 @@ function renderSkuList() {
             <label>数量(件)</label>
             <input type="number" class="sku-qty-input" value="${qtyVal}" min="1" step="1">
           </div>
-          <div class="sku-field sku-field-narrow">
+          <div class="sku-field">
             <label>其他(元)</label>
             <input type="number" class="sku-other-input" value="${otherVal}" placeholder="0" step="0.01">
           </div>
@@ -279,11 +296,7 @@ function renderSkuList() {
           <div class="result-row best"><span>单件成本<small>（进价+运费摊分）</small></span><span class="sku-unit">- 元/件</span></div>
         </div>
 
-        <div class="sku-section-title">AI 补充结果</div>
-        <div class="sku-ai-preview"></div>
-
         <div class="sku-actions">
-          <button class="btn small sku-ai-btn" data-sku-id="${v.sku_id}" type="button">AI 补充此款</button>
           <button class="btn small sku-import-btn" data-sku-id="${v.sku_id}" type="button">导入商品库</button>
         </div>
       </div>
@@ -304,9 +317,11 @@ function renderSkuList() {
     const freightInput = card.querySelector(".sku-freight-input");
     const qtyInput = card.querySelector(".sku-qty-input");
     const otherInput = card.querySelector(".sku-other-input");
+    const weightInput = card.querySelector(".sku-weight-input");
+    const stockInput = card.querySelector(".sku-stock-input");
 
     // 阻止事件冒泡到卡片
-    [priceInput, freightInput, qtyInput, otherInput].forEach(el => {
+    [priceInput, freightInput, qtyInput, otherInput, weightInput, stockInput].forEach(el => {
       el.addEventListener("click", e => e.stopPropagation());
     });
 
@@ -319,9 +334,12 @@ function renderSkuList() {
       const freight = parseFloat(freightInput.value) || 0;
       const qty = parseInt(qtyInput.value) || 1;
       const other = parseFloat(otherInput.value) || 0;
-      spSkuInputs[v.sku_id].freightVal = freight;
-      spSkuInputs[v.sku_id].qtyVal = qty;
-      spSkuInputs[v.sku_id].otherVal = other;
+      const inp = spSkuInputs[v.sku_id];
+      if (inp) {
+        inp.freightVal = freight;
+        inp.qtyVal = qty;
+        inp.otherVal = other;
+      }
       v.price = price;
       const total = price * qty + freight + other;
       const unit = qty > 0 ? total / qty : 0;
@@ -330,22 +348,14 @@ function renderSkuList() {
       card.querySelector(".sku-unit-freight").textContent = unitFreight > 0 ? unitFreight.toFixed(2) + " 元/件" : "- 元/件";
       card.querySelector(".sku-unit").textContent = unit > 0 ? unit.toFixed(2) + " 元/件" : "- 元/件";
     };
+    spSkuInputs[v.sku_id].recalc = recalc;
 
     priceInput.addEventListener("input", recalc);
     freightInput.addEventListener("input", recalc);
     qtyInput.addEventListener("input", recalc);
     otherInput.addEventListener("input", recalc);
 
-    // AI 补充此款按钮
-    const aiBtn = card.querySelector(".sku-ai-btn");
-    if (aiBtn) {
-      aiBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        handleAISupplement(v.sku_id);
-      });
-    }
-
-    // 导入商品库按钮（单 SKU 导入）
+    // 导入商品库按钮（单 SKU 导入，不再触发 AI 补充）
     const importBtn = card.querySelector(".sku-import-btn");
     if (importBtn) {
       importBtn.addEventListener("click", (e) => {
@@ -354,28 +364,12 @@ function renderSkuList() {
       });
     }
 
-    // AI 预览（若已有缓存）
-    renderSkuAIPreview(card, v);
-
-    // 卡片点选（输入框/按钮/勾选区除外）→ 反向在 1688 页面选中对应 SKU
-    card.addEventListener("click", (e) => {
-      if (e.target.closest("input, button, .sku-check")) return;
-      sendFocusSku(v.spec_text || v.spec || v.sku_id);
-    });
-
-    // AI 预览区"复制俄语标题"按钮
-    const aiBox = card.querySelector(".sku-ai-preview");
-    if (aiBox) {
-      aiBox.addEventListener("click", (e) => {
-        const btn = e.target.closest(".ai-copy");
-        if (btn) {
-          e.stopPropagation();
-          const txt = btn.getAttribute("data-copy") || "";
-          navigator.clipboard.writeText(txt).then(() => {
-            const old = btn.textContent; btn.textContent = "已复制";
-            setTimeout(() => { btn.textContent = old; }, 1200);
-          }).catch(() => {});
-        }
+    // 卡片头部点击：在 1688 页面高亮对应 SKU（展开视图尺码行）
+    const head = card.querySelector(".sku-card-head");
+    if (head) {
+      head.addEventListener("click", (e) => {
+        if (e.target.closest(".sku-check, input, button")) return;
+        sendFocusSku(v.spec_text || v.spec || v.sku_id);
       });
     }
 
@@ -383,40 +377,6 @@ function renderSkuList() {
     recalc();
   });
   updateSkuSelectCount();
-}
-
-// 渲染单张 SKU 卡的 AI 补充预览（从 spSkuAI 缓存读取）
-function renderSkuAIPreview(card, v) {
-  const box = card.querySelector(".sku-ai-preview");
-  if (!box) return;
-  const ai = spSkuAI[v.sku_id];
-  if (!ai) {
-    box.className = "sku-ai-preview sku-ai-empty";
-    box.textContent = "未补充 — 点「AI 补充此款」生成俄语标题 / 类目 / 建议售价";
-    return;
-  }
-  const title = ai.title_ru || "";
-  const cat = ai.category || "";
-  const priceRub = ai.price_rub ? "₽" + Number(ai.price_rub).toFixed(0) : "";
-  const desc = ai.description_ru
-    ? (ai.description_ru.length > 120 ? ai.description_ru.slice(0, 120) + "…" : ai.description_ru)
-    : "";
-  const kws = Array.isArray(ai.keywords) ? ai.keywords.slice(0, 6) : [];
-  const ready = ai.ready;
-
-  box.className = "sku-ai-preview" + (ready ? " sku-ai-ready" : "");
-  let html = "";
-  if (title) {
-    html += `<div class="sku-ai-field"><span class="k">俄语标题</span><span class="val">${escapeHtml(title)}</span><button class="ai-copy" type="button" data-copy="${escapeHtml(title)}">复制</button></div>`;
-  }
-  if (cat) html += `<div class="sku-ai-field"><span class="k">类目</span><span class="val">${escapeHtml(cat)}</span></div>`;
-  if (priceRub) html += `<div class="sku-ai-field"><span class="k">建议售价</span><span class="val">${priceRub}</span></div>`;
-  if (desc) html += `<div class="sku-ai-field col"><span class="k">描述预览</span><span class="val">${escapeHtml(desc)}</span></div>`;
-  if (kws.length) {
-    html += `<div class="sku-ai-kw">${kws.map((k) => `<span class="kw">${escapeHtml(k)}</span>`).join("")}</div>`;
-  }
-  html += `<div class="sku-ai-status ${ready ? "ok" : "pending"}">${ready ? "已就绪 · 可上架" : (ai.ai_status || "补充中…")}</div>`;
-  box.innerHTML = html;
 }
 
 // ====== 1688 页面实时联动 ======
@@ -451,29 +411,40 @@ function applyLiveSelection(data) {
   }
 
   // 多 SKU：需要精确匹配规格才填价（避免误填）
-  if (!data.singleSelected || !(data.price > 0) || !data.specValues || !data.specValues.length) {
-    return; // 多选/无价/无规格：只更新横幅，不自动填卡
+  if (!(data.price > 0) || !data.specValues || !data.specValues.length) {
+    return; // 无价/无规格：只更新横幅，不自动填卡
   }
 
   // 在每张卡片里找与页面选中规格最匹配的。
-  // 用「归一化后的精确集合匹配、顺序无关」：页面选中的规格值来自 1688 同一套 DOM，
-  // 与卡片规格本应完全一致；精确匹配既能命中，又能避免 XXL 误命中 XL 这类子串陷阱。
-  const norm = (s) => String(s || "").trim().toLowerCase();
+  // 1688 页面规格通常包含颜色+尺码，卡片 spec 可能只含尺码；因此用「卡片 tokens 全部命中页面 tokens」的 subset 匹配，
+  // 而不是要求页面 tokens 全部命中卡片。这样既能跨颜色匹配，又能避免 XXL 误命中 XL 这类子串陷阱。
+  const norm = (s) => String(s || "").trim().toLowerCase().replace(/[\s/|｜]+/g, "");
   const pageTokens = (data.specValues || []).map(norm).filter(Boolean);
-  let bestId = null, bestMatched = -1;
-  if (spProduct && spProduct.variants && pageTokens.length) {
+  if (!pageTokens.length) return;
+
+  let bestId = null, bestScore = -1;
+  if (spProduct && spProduct.variants) {
     for (const v of spProduct.variants) {
       const cardTokens = parseSpecTokens(v.spec_text || v.spec || "").map(norm).filter(Boolean);
+      if (!cardTokens.length) continue;
       let matched = 0;
-      for (const pt of pageTokens) {
-        if (cardTokens.includes(pt)) matched++; // 精确集合命中
+      for (const ct of cardTokens) {
+        // 每个卡片 token 找一个页面 token 能包含它或相等
+        if (pageTokens.some((pt) => pt === ct || pt.includes(ct) || ct.includes(pt))) matched++;
       }
-      if (matched > bestMatched) { bestMatched = matched; bestId = v.sku_id; }
+      const score = matched; // 命中卡片 token 的数量
+      if (score > bestScore) { bestScore = score; bestId = v.sku_id; }
     }
   }
-  // 要求页面每个规格 token 都精确命中卡片，才填价（避免误填到错误 SKU）
-  if (bestId && bestMatched === pageTokens.length && bestMatched > 0) {
-    fillCardFromLive(bestId, data);
+  // 只有卡片的每个规格 token 都能在页面选中里找到对应，才填价（避免误填）
+  if (bestId && bestScore > 0) {
+    const bestVar = spProduct.variants.find((v) => v.sku_id === bestId);
+    const bestCardTokens = bestVar
+      ? parseSpecTokens(bestVar.spec_text || bestVar.spec || "").map(norm).filter(Boolean)
+      : [];
+    if (bestCardTokens.length > 0 && bestScore === bestCardTokens.length) {
+      fillCardFromLive(bestId, data);
+    }
   }
 }
 
@@ -481,6 +452,9 @@ function applyLiveSelection(data) {
 function fillCardFromLive(skuId, data) {
   const card = document.querySelector(`.sku-card[data-sku-id="${cssEscape(skuId)}"]`);
   if (!card) return;
+
+  const inp = spSkuInputs[skuId];
+  const recalc = inp && inp.recalc;
 
   // 1) 进价（单件价格 = 总商品价 / 数量，或直接取价签单价）
   const priceInput = card.querySelector(".sku-price-input");
@@ -501,6 +475,11 @@ function fillCardFromLive(skuId, data) {
   if (qtyInput && data.qty > 0) {
     qtyInput.value = String(data.qty);
     qtyInput.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  // 兜底：如果 input 事件没触发 recalc（例如事件被吞），直接调用保存的 recalc
+  if (typeof recalc === "function") {
+    try { recalc(); } catch (e) { console.warn("[SP] recalc error:", e); }
   }
   // 清除上一张同步高亮
   if (lastSyncedSkuId && lastSyncedSkuId !== skuId) {
@@ -578,17 +557,15 @@ function updateSkuSelectCount() {
 function buildProductPayload(v) {
   const inputRefs = spSkuInputs[v.sku_id] || {};
   const price = (inputRefs.priceEl && parseFloat(inputRefs.priceEl.value)) || v.price || 0;
-  const manualWeight = parseFloat(document.getElementById("spManualWeight").value) || 0;
-  const manualSize = document.getElementById("spManualSize").value || "";
-  const manualBarcode = document.getElementById("spManualBarcode").value || "";
+  const weight = (inputRefs.weightEl && parseFloat(inputRefs.weightEl.value)) || v.weight || spProduct.weight_g || 0;
   const specText = v.spec_text || v.spec || v.sku_id || "";
   return {
     title: spProduct.title || "",
     source_url: spProduct.source_url || spProduct.url || "",
     price_cny: price,
-    weight_g: manualWeight || spProduct.weight_g || 0,
-    package_size: manualSize || spProduct.package_size || "",
-    barcode: manualBarcode || "",
+    weight_g: weight,
+    package_size: spProduct.package_size || "",
+    barcode: spProduct.barcode || "",
     brand: spProduct.brand || "",
     category: spProduct.category || "",
     description_cn: spProduct.description_cn || spProduct.description || "",
@@ -614,14 +591,14 @@ async function importAndComplete(v, { doAI = true } = {}) {
   const payload = buildProductPayload(v);
   const resp = await chrome.runtime.sendMessage({ type: "IMPORT_PRODUCT", payload: { products: [payload], trigger_ai: false } });
   if (!resp || !resp.success) {
-    throw new Error((resp && resp.error) || "导入失败（无响应，确认后端 localhost:8000 已启动）");
+    throw new Error((resp && resp.error) || "导入失败（无响应，确认后端 localhost:8001 已启动）");
   }
   const productId = resp.data && resp.data.product_ids && resp.data.product_ids[0];
   let aiData = null;
   if (doAI && productId) {
     try {
       const cfg = await new Promise(r => chrome.storage.local.get(["apiBase"], r));
-      const apiBase = cfg.apiBase || "http://localhost:8000";
+      const apiBase = cfg.apiBase || "http://localhost:8001";
       await fetch(`${apiBase}/api/products/${productId}/ai-complete`, { method: "POST" });
       // 读回 AI 补全结果
       const pResp = await fetch(`${apiBase}/api/products/${productId}`, { method: "GET" });
@@ -674,16 +651,6 @@ async function handleImportAll() {
 
     const ids = (resp.data && resp.data.product_ids) || [];
     showImportResult(`已导入 ${payloads.length} 个 SKU`, "ok");
-
-    // 批量触发 AI 补全（让 AI 内容进商品库）
-    const cfg = await new Promise(r => chrome.storage.local.get(["apiBase"], r));
-    const apiBase = cfg.apiBase || "http://localhost:8000";
-    for (const id of ids) {
-      try {
-        await fetch(`${apiBase}/api/products/${id}/ai-complete`, { method: "POST" });
-      } catch (e) { /* 单个失败不影响其他 */ }
-    }
-    if (ids.length) showImportResult(`已触发 ${ids.length} 个商品的 AI 补全`, "ok");
   } catch (err) {
     document.getElementById("importResultList").innerHTML = `<p class="import-fail">导入异常: ${err.message}</p>`;
   } finally {
@@ -701,39 +668,12 @@ async function handleImportOne(skuId) {
   if (btn) { btn.disabled = true; btn.textContent = "导入中…"; }
 
   try {
-    const res = await importAndComplete(v, { doAI: true });
+    const res = await importAndComplete(v, { doAI: false });
     if (btn) { btn.textContent = "已导入"; btn.style.borderColor = "#10b981"; btn.style.color = "#10b981"; }
-    // 在卡片内渲染 AI 补充结果
-    const card = btn && btn.closest(".sku-card");
-    if (card) renderSkuAIPreview(card, v);
-    const aiTip = res.ai ? " 并已生成 AI 俄语标题/类目" : "";
-    showImportResult(`成功导入: ${v.spec_text || v.spec || skuId}${aiTip}`, "ok");
+    showImportResult(`成功导入: ${v.spec_text || v.spec || skuId}`, "ok");
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "导入商品库"; }
     showImportResult(`导入失败: ${e.message}`, "fail");
-  }
-}
-
-// ====== AI 补充单个 SKU（走「导入 + AI 补全」标准管线，AI 内容直接进入商品库）======
-async function handleAISupplement(skuId) {
-  if (!spProduct) { alert("请先采集商品数据"); return; }
-  const v = spProduct.variants.find(v => v.sku_id === skuId);
-  if (!v) return;
-
-  const btn = document.querySelector(`.sku-ai-btn[data-sku-id="${skuId}"]`);
-  if (btn) { btn.disabled = true; btn.textContent = "AI 处理中…"; }
-
-  try {
-    const res = await importAndComplete(v, { doAI: true });
-    if (btn) { btn.textContent = "已补充"; btn.style.background = "#10b981"; btn.style.borderColor = "#10b981"; btn.style.color = "#fff"; }
-    // 在卡片内渲染 AI 补充结果
-    const card = btn && btn.closest(".sku-card");
-    if (card) renderSkuAIPreview(card, v);
-    const aiTip = res.ai ? " AI 俄语标题/类目已生成" : "";
-    showImportResult(`AI 补充完成: ${v.spec_text || v.spec || skuId}${aiTip}`, "ok");
-  } catch (e) {
-    if (btn) { btn.disabled = false; btn.textContent = "AI 补充此款"; }
-    showImportResult(`AI 补充失败: ${e.message}\n提示：请确认后端 http://localhost:8000 已启动`, "fail");
   }
 }
 

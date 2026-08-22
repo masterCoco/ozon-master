@@ -53,6 +53,7 @@ class Product(Base):
 
     # 富内容(Rich Content)相关 —— 2026-08-11 新增
     detail_images = Column(JSON, comment="1688详情页图文块[{url, caption_cn, caption_ru, type}]")
+    image_analysis = Column(JSON, comment="05图片分析结果{features,style_tags,target_audience,description,seed_prompt}")
     rich_content = Column(JSON, comment="已构建的富内容content_blocks JSON(用于预览/重提交)")
     rich_content_status = Column(String(30), default="empty", comment="富内容状态: empty/uploading/audit/passed/failed")
 

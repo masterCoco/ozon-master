@@ -11,6 +11,7 @@ import ProfitAnalysis from './views/ProfitAnalysis.vue'
 import ProductDiagnosis from './views/ProductDiagnosis.vue'
 import OzonAttributes from './views/OzonAttributes.vue'
 import AIWorkbench from './views/AIWorkbench.vue'
+import ImageToImage from './views/ImageToImage.vue'
 
 const routes = [
   { path: '/', redirect: '/dashboard' },
@@ -18,6 +19,7 @@ const routes = [
   { path: '/sourcing', name: 'Sourcing', component: Sourcing, meta: { title: '1688选品' } },
   { path: '/products', name: 'Products', component: Products, meta: { title: '商品库' } },
   { path: '/ai-workbench', name: 'AIWorkbench', component: AIWorkbench, meta: { title: 'AI工作台' } },
+  { path: '/image-to-image', name: 'ImageToImage', component: ImageToImage, meta: { title: '图改图 · Image to Image' } },
   { path: '/listing', name: 'Listing', component: Listing, meta: { title: 'Ozon上架' } },
   { path: '/lightweight', name: 'Lightweight', component: Lightweight, meta: { title: '轻小件选品' } },
   { path: '/settings', name: 'Settings', component: Settings, meta: { title: '系统设置' } },

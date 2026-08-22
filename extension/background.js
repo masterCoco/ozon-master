@@ -11,7 +11,7 @@ self.addEventListener("unhandledrejection", (e) => {
 
 // 默认配置（可被 chrome.storage 覆盖）
 const DEFAULTS = {
-  API_BASE: "http://localhost:8000",
+  API_BASE: "http://localhost:8001",
   IMPORT_ENDPOINT: "/api/products/import-from-extension",
   TIMEOUT: 60000,
 };
@@ -21,6 +21,9 @@ chrome.runtime.onInstalled.addListener(() => {
   try {
     chrome.storage.local.get(["apiBase"], (result) => {
       if (!result.apiBase) {
+        chrome.storage.local.set({ apiBase: DEFAULTS.API_BASE });
+      } else if (result.apiBase === "http://localhost:8000" || result.apiBase === "http://127.0.0.1:8000") {
+        // 旧端口迁移：后端当前运行在 8001，自动升级避免连不上
         chrome.storage.local.set({ apiBase: DEFAULTS.API_BASE });
       }
     });

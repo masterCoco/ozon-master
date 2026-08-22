@@ -19,6 +19,81 @@ from app.database import SessionLocal
 from app.models import Product, Settings
 
 
+# 中俄属性名对照表（1688 规格中文键 → 候选 Ozon 俄文属性名）
+# 既用于「有 Ozon API」时的精确匹配，也用于「无 API」时的本地候选映射。
+# 覆盖 1688 商品属性表常见同义词，键名即 1688 实际出现的规格名（精确匹配）。
+ATTR_NAME_MAP = {
+    # 颜色
+    "颜色": ["Цвет", "color"],
+    "颜色分类": ["Цвет", "color"],
+    "主色": ["Цвет", "color"],
+    "主要颜色": ["Цвет", "color"],
+    # 材质 / 面料
+    "材质": ["Материал", "material", "Состав"],
+    "材质成分": ["Материал", "material", "Состав"],
+    "面料名称": ["Материал", "material", "Состав"],
+    "面料": ["Материал", "material", "Состав"],
+    "成分": ["Материал", "material", "Состав"],
+    "面料成分": ["Материал", "material", "Состав"],
+    "主料成分": ["Материал", "material", "Состав"],
+    "布料": ["Материал", "material", "Состав"],
+    # 尺寸 / 尺码
+    "尺寸": ["Размер", "size", "Габариты"],
+    "尺码": ["Размер", "size"],
+    "大小": ["Размер", "size"],
+    "规格尺寸": ["Размер", "size"],
+    "鞋码": ["Размер", "size"],
+    "服装尺码": ["Размер", "size"],
+    # 重量
+    "重量": ["Вес", "weight"],
+    "净重": ["Вес", "weight"],
+    "毛重": ["Вес", "weight"],
+    # 品牌
+    "品牌": ["Бренд", "brand", "Производитель"],
+    "品牌名": ["Бренд", "brand", "Производитель"],
+    "品牌名称": ["Бренд", "brand", "Производитель"],
+    # 型号 / 货号
+    "型号": ["Модель", "model", "Артикул"],
+    "货号": ["Модель", "model", "Артикул"],
+    "款号": ["Модель", "model", "Артикул"],
+    "商品编号": ["Модель", "model", "Артикул"],
+    "型号编码": ["Модель", "model", "Артикул"],
+    # 产地
+    "产地": ["Страна производства", "country"],
+    "原产地": ["Страна производства", "country"],
+    "生产地": ["Страна производства", "country"],
+    "加工地": ["Страна производства", "country"],
+    # 容量 / 容积
+    "容量": ["Объем", "volume", "capacity"],
+    "容积": ["Объем", "volume", "capacity"],
+    "容量规格": ["Объем", "volume", "capacity"],
+    # 功率
+    "功率": ["Мощность", "power"],
+    "额定功率": ["Мощность", "power"],
+    # 电压
+    "电压": ["Напряжение", "voltage"],
+    "额定电压": ["Напряжение", "voltage"],
+    # 适用人群 / 对象
+    "适用人群": ["Пол", "gender", "Возраст"],
+    "适用对象": ["Пол", "gender", "Возраст"],
+    "适用性别": ["Пол", "gender"],
+    "适用年龄段": ["Возраст", "age"],
+    "适合年龄": ["Возраст", "age"],
+    # 季节
+    "季节": ["Сезон", "season"],
+    "适用季节": ["Сезон", "season"],
+    # 风格 / 款式 / 版型
+    "风格": ["Стиль", "style"],
+    "款式": ["Стиль", "style"],
+    "版型": ["Стиль", "style"],
+    "风格款式": ["Стиль", "style"],
+    # 图案 / 花纹
+    "图案": ["Рисунок", "pattern"],
+    "花纹": ["Рисунок", "pattern"],
+    "图案样式": ["Рисунок", "pattern"],
+}
+
+
 async def complete_product_ai(product_id: int) -> dict:
     """对单个商品执行完整 AI 补全管道
 
@@ -139,14 +214,16 @@ async def _step_title_and_tags(product, settings_dict, db) -> str:
     tags = result.get("tags", [])
     variants = result.get("variants", [])
 
-    # 写入 keywords
-    if tags:
+    # 写入 keywords（仅当尚未由 AI 工作台生成，避免覆盖更高质量的俄语标签）
+    if tags and not product.keywords:
+        from app.services.text_sanitizer import sanitize_keywords, sanitize_listing_title
         keywords_str = ", ".join([t["value"] for t in tags if t.get("value")])
-        product.keywords = keywords_str
+        product.keywords = sanitize_keywords(keywords_str)
 
     # 自动采用第一个候选标题（如果还没有）
     if variants and not product.title_ru:
-        product.title_ru = variants[0].get("title", "")
+        from app.services.text_sanitizer import sanitize_listing_title
+        product.title_ru = sanitize_listing_title(variants[0].get("title", ""))
 
     db.commit()
     return f"标题候选 {len(variants)} 个，标签 {len(tags)} 个"
@@ -280,7 +357,22 @@ async def _step_fetch_and_map_attributes(product, settings_dict, db) -> str:
     api_key = (settings_dict.get("ozon_api_key") or "").strip()
 
     if not client_id or not api_key:
-        return "跳过（未配置 Ozon API）"
+        # 本地兜底：未配置 Ozon API 时，用中俄属性名对照表生成候选映射，供人工确认
+        local = _map_specs_to_ozon_attrs_local(product.specs or {})
+        oa = product.ozon_attributes if isinstance(product.ozon_attributes, dict) else {}
+        oa = dict(oa)
+        oa["category_id"] = product.ozon_category_id
+        oa["attributes"] = []
+        oa["mapped_local"] = local
+        # 并入 mapped：attr_id=None 时 lister 自动跳过，不影响实际上架；
+        # 配置 Ozon API 后会由 _map_specs_to_ozon_attrs 用真实属性字典覆盖。
+        oa["mapped"] = local
+        oa["unmapped_required"] = []
+        product.ozon_attributes = oa
+        db.commit()
+        if local:
+            return f"本地候选映射 {len(local)} 个（未配置 Ozon API，配置后自动拉取官方字典精确匹配）"
+        return "无可用对照属性（未配置 Ozon API）"
 
     from app.services.ozon_api import OzonAPI
     client = OzonAPI(client_id, api_key)
@@ -327,28 +419,10 @@ async def _step_fetch_and_map_attributes(product, settings_dict, db) -> str:
 
 
 def _map_specs_to_ozon_attrs(specs: dict, ozon_attrs: list) -> list:
-    """把 1688 规格表的值映射到 Ozon 属性 ID
+    """把 1688 规格表的值映射到 Ozon 属性 ID（需传入 Ozon 类目属性字典）
 
     策略：关键词匹配（中→俄常见对照）
     """
-    # 中俄属性名对照表
-    ATTR_NAME_MAP = {
-        "颜色": ["Цвет", "color"],
-        "材质": ["Материал", "material", "Состав"],
-        "尺寸": ["Размер", "size", "Габариты"],
-        "重量": ["Вес", "weight"],
-        "品牌": ["Бренд", "brand", "Производитель"],
-        "型号": ["Модель", "model", "Артикул"],
-        "产地": ["Страна производства", "country"],
-        "容量": ["Объем", "volume", "capacity"],
-        "功率": ["Мощность", "power"],
-        "电压": ["Напряжение", "voltage"],
-        "适用人群": ["Пол", "gender", "Возраст"],
-        "季节": ["Сезон", "season"],
-        "风格": ["Стиль", "style"],
-        "图案": ["Рисунок", "pattern"],
-    }
-
     mapped = []
     for cn_name, value in specs.items():
         ru_names = ATTR_NAME_MAP.get(cn_name, [])
@@ -404,6 +478,34 @@ def _map_specs_to_ozon_attrs(specs: dict, ozon_attrs: list) -> list:
                     })
                 break
 
+    return mapped
+
+
+def _map_specs_to_ozon_attrs_local(specs: dict) -> list:
+    """无 Ozon API 时的本地候选映射（降级方案）
+
+    只依赖中俄属性名对照表，把 1688 规格键映射成「候选 Ozon 俄文属性名」，
+    attr_id 置空（真实 ID 需配置 Ozon API 后拉取官方属性字典才能确定）。
+    值保持中文原值并标记 needs_translation=True，供人工确认/翻译。
+
+    存储到 ozon_attributes.mapped_local，同时并入 mapped（attr_id=None 时
+    lister 会自动跳过，不会污染实际上架），配置 API 后由 _map_specs_to_ozon_attrs 覆盖。
+    """
+    mapped = []
+    if not isinstance(specs, dict):
+        return mapped
+    for cn_name, value in specs.items():
+        ru_names = ATTR_NAME_MAP.get(cn_name, [])
+        if not ru_names:
+            continue  # 无对照的规格不猜测，避免噪声
+        mapped.append({
+            "attr_id": None,
+            "attr_name": ru_names[0],  # 取第一个俄文候选名
+            "source_key": cn_name,
+            "value": str(value),
+            "needs_translation": True,
+            "local": True,
+        })
     return mapped
 
 

@@ -15,7 +15,7 @@
             class="nav-item"
             :class="{ active: isActive(item.path), sub: item.sub, home: item.home }"
           >
-            <span class="nav-stage" v-if="item.stage">{{ item.stage }}</span>
+            <span class="nav-stage" v-if="item.stage && !item.sub">{{ item.stage }}</span>
             <span class="nav-label">{{ item.label }}</span>
           </router-link>
         </template>
@@ -81,6 +81,7 @@ export default {
             { path: '/lightweight', label: '轻小件选品', stage: 1, sub: true },
             { path: '/products', label: '商品库', stage: 2 },
             { path: '/ai-workbench', label: 'AI工作台', stage: 3 },
+            { path: '/image-to-image', label: '图改图', sub: true },
             { path: '/listing', label: 'Ozon上架', stage: 4 },
           ],
         },

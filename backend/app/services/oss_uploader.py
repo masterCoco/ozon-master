@@ -106,7 +106,7 @@ class OSSUploader:
         """从公网 URL 下载并上传到 OSS"""
         import httpx
         try:
-            with httpx.Client(timeout=30) as client:
+            with httpx.Client(timeout=30, follow_redirects=True) as client:
                 resp = client.get(source_url)
                 resp.raise_for_status()
                 image_bytes = resp.content

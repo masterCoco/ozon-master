@@ -28,6 +28,8 @@ import json
 import re
 from typing import Optional
 
+from app.services.text_sanitizer import sanitize_listing_title, sanitize_keywords
+
 
 # 高分标题教程注入到 prompt 的常量（俄文+中文对照）
 TITLE_RULES = {
@@ -71,8 +73,37 @@ TITLE_RULES = {
 }
 
 
+def _format_image_analysis(ia: dict) -> str:
+    """把 05 图片分析结果格式化成 prompt 片段。"""
+    if not ia:
+        return ""
+    features = ia.get("features") or []
+    style_tags = ia.get("style_tags") or []
+    audience = ia.get("target_audience") or []
+    desc = ia.get("description") or ""
+    lines = ["═══════════════════════════════════════════════════",
+             "【ВИЗУАЛЬНЫЙ АНАЛИЗ ИЗОБРАЖЕНИЯ (наиболее точный источник)】",
+             "═══════════════════════════════════════════════════",
+             "Эти данные получены нейросетевым анализом реальных фотографий товара. "
+             "Они точнее, чем название/описание с платформы-источника, которое часто содержит маркетинговый шум.\n"]
+    if features:
+        lines.append("Ключевые визуальные признаки (features): " + ", ".join(str(x) for x in features))
+    if style_tags:
+        lines.append("Стиль/теги (style_tags): " + ", ".join(str(x) for x in style_tags))
+    if audience:
+        lines.append("Целевая аудитория (target_audience): " + ", ".join(str(x) for x in audience))
+    if desc:
+        lines.append("Описание изображения: " + str(desc))
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _build_prompt(product) -> str:
-    """根据商品信息构造 prompt，注入 9 法则 + 20 标签规则"""
+    """根据商品信息构造 prompt，注入 9 法则 + 20 标签规则。
+
+    如果 product.image_analysis 存在，优先把它作为标题/标签的权威依据
+    （比采集标题 CN 更准确），并明确提示模型"优先相信视觉分析"。
+    """
     specs_str = ""
     if getattr(product, "specs", None):
         specs_items = []
@@ -83,6 +114,16 @@ def _build_prompt(product) -> str:
     title_cn = product.title_cn or ""
     desc_cn = (product.description_cn or "")[:400]
     cat_name = product.category or ""
+
+    ia_block = _format_image_analysis(getattr(product, "image_analysis", None) or {})
+    priority_note = (
+        "\nВАЖНО: ВИЗУАЛЬНЫЙ АНАЛИЗ используй ТОЛЬКО для ДОПОЛНЕНИЯ визуальными деталями "
+        "(цвет, материал, стиль, фактура), НО БАЗОВЫЙ ТИП/КАТЕГОРИЯ ТОВАРА должны СОВПАДАТЬ "
+        "с исходным названием (title_cn / title_ru). Если анализ изображения ПРОТИВОРЕЧИТ названию "
+        "(например, на фото наушники, а в названии перчатки) — ВСЕГДА следуй названию и считай "
+        "анализ ошибочным. Не подменяй суть товара визуальным анализом.\n"
+        if ia_block else ""
+    )
 
     return f"""Ты — профессиональный SEO-копирайтер для российского маркетплейса Ozon. Твоя задача — сгенерировать 3 варианта высококонверсионного названия товара + 20 поисковых тегов, строго следуя правилам Ozon.
 
@@ -130,15 +171,16 @@ def _build_prompt(product) -> str:
 - Учитывай русскую грамматику (падежи, множественное число)
 - Не дублируй точные фразы из заголовка
 
+{ia_block}
 ═══════════════════════════════════════════════════
-【ИНФОРМАЦИЯ О ТОВАРЕ】
+【ИСХОДНЫЕ ДАННЫЕ (для справки, меньший приоритет)】
 ═══════════════════════════════════════════════════
 Название (CN): {title_cn}
 Описание (CN): {desc_cn}
 Категория: {cat_name}
 Характеристики:
 {specs_str or '  (не указаны)'}
-
+{priority_note}
 ═══════════════════════════════════════════════════
 【ЗАДАНИЕ】
 ═══════════════════════════════════════════════════
@@ -212,6 +254,33 @@ async def _call_qwen(prompt: str, api_key: str, model: str, api_host: str) -> di
         return _parse_response(content)
 
 
+def _sanitize_result(result: dict, product) -> dict:
+    """清洗 AI/本地生成的标题与标签，剔除平台/营销/垃圾 token。"""
+    variants = result.get("variants") or []
+    for v in variants:
+        clean = sanitize_listing_title(v.get("title", ""))
+        v["title"] = clean
+        v["char_count"] = len(clean)
+
+    tags = result.get("tags") or []
+    if tags:
+        raw_values = [str(t.get("value", "")) for t in tags]
+        cleaned_str = sanitize_keywords(", ".join(raw_values))
+        cleaned_values = [x.strip() for x in cleaned_str.split(",") if x.strip()] if cleaned_str else []
+        type_map = {}
+        for t in tags:
+            val = str(t.get("value", "")).strip().lower()
+            if val and val not in type_map:
+                type_map[val] = t.get("type", "category")
+        result["tags"] = [
+            {"value": v, "type": type_map.get(v.lower(), "category")}
+            for v in cleaned_values[:20]
+        ]
+
+    result["current_ru_title"] = sanitize_listing_title(product.title_ru or "")
+    return result
+
+
 def _parse_response(content: str) -> dict:
     """解析千问返回的 JSON（标题候选 + 标签）"""
     content = content.strip()
@@ -256,14 +325,23 @@ def _parse_response(content: str) -> dict:
 def _local_generate(product) -> dict:
     """本地兜底：无 AI Key 时用模板生成 3 个候选标题 + 20 个标签"""
     title_cn = product.title_cn or "Товар"
-    base = title_cn.replace("新款", "").replace("爆款", "").strip()
+
+    # 本地兜底也做简单中→俄翻译，避免标题以中文提交到 Ozon
+    from app.services.ai_optimizer import RU_TRANSLATIONS
+    base_ru = title_cn.replace("新款", "").replace("爆款", "").strip()
+    for cn, ru in sorted(RU_TRANSLATIONS.items(), key=lambda x: -len(x[0])):
+        if cn in base_ru:
+            base_ru = base_ru.replace(cn, ru)
+    if any('\u4e00' <= c <= '\u9fff' for c in base_ru):
+        base_ru = f"Качественный товар: {base_ru}"
+    base = base_ru.strip()[:80]
+
     weight = ""
     if product.weight_kg:
         weight = f", {int(product.weight_kg * 1000)} г"
     margin = ", выгодная цена"
 
     # 本地标签生成
-    from app.services.ai_optimizer import RU_TRANSLATIONS
     tags = []
     # 品类词
     for cn, ru in RU_TRANSLATIONS.items():
@@ -271,12 +349,7 @@ def _local_generate(product) -> dict:
             tags.append({"value": ru.lower(), "type": "category"})
     if not tags:
         tags.append({"value": "товар", "type": "category"})
-    tags.append({"value": "ozon", "type": "category"})
-    tags.append({"value": "доставка из китая", "type": "category"})
-    # 属性词
-    tags.append({"value": "премиум качество", "type": "attribute"})
-    tags.append({"value": "высокое качество", "type": "attribute"})
-    tags.append({"value": "новая модель", "type": "attribute"})
+    # 本地兜底不再硬塞 ozon/доставка/премиум 等垃圾 token，后续统一走 _sanitize_result
     if product.specs:
         for k, v in list(product.specs.items())[:3]:
             k_ru = RU_TRANSLATIONS.get(str(k), str(k))
@@ -336,12 +409,45 @@ def _local_generate(product) -> dict:
     }
 
 
+async def _call_opus_json(prompt: str, api_key: str, base_url: str) -> dict:
+    """兜底 AI 后端：当 qwen(ai_api_key) 未配置或失败时，复用系统主用 opus(wawapii) 后端。
+
+    opus_api_key 当前有效且稳定，而 ai_api_key(qwen) 长期为空会导致标题掉回本地模板垃圾。
+    本函数让标题生成与描述生成(同样走 opus)使用同一套可用后端，消除「标题垃圾 / 描述正常」的不一致。
+
+    注意：opus 挂掉时必须是「快速失败」——用短超时 + 不重试，避免标题接口卡 3 分钟才降级。
+    短超时(20s)对 haiku 模型足够，且失败即走本地模板兜底，不影响上架流程可用性。
+    """
+    from app.services.opus_client import OpusClient
+
+    if not api_key:
+        raise ValueError("opus key 未配置")
+    # 独立实例 + 短超时，不污染全局单例的 60s 超时，也不触发 3 次重试
+    client = OpusClient(api_key=api_key, base_url=base_url or "", timeout=20.0)
+    messages = [
+        {"role": "system", "content": "Ты профессиональный копирайтер Ozon. Отвечай ТОЛЬКО валидным JSON без markdown."},
+        {"role": "user", "content": prompt},
+    ]
+    return await client.chat_json(
+        messages,
+        model="claude-haiku-4-5-20251001",
+        temperature=0.7,
+        max_tokens=2500,
+        retries=1,
+    )
+
+
 async def generate_ozon_title(product, settings: dict) -> dict:
     """主入口：生成 3 个候选俄语标题 + 20 个 Ozon 搜索标签
 
+    后端优先级（解决「标题走死 key 掉本地模板」根因）：
+      1. ai_api_key(qwen) 可用 → 用 qwen
+      2. 否则 opus_api_key(wawapii, 当前有效) 可用 → 用 opus（与描述生成同后端）
+      3. 都没有 → 本地模板兜底
+
     Args:
         product: Product 模型实例
-        settings: 配置字典（ai_api_key / ai_model / ai_api_host）
+        settings: 配置字典（ai_api_key / ai_model / ai_api_host / opus_api_key / opus_base_url）
 
     Returns:
         {
@@ -350,26 +456,45 @@ async def generate_ozon_title(product, settings: dict) -> dict:
           "tags": [{value, type}],   # 20 个标签，type: category/attribute/scenario/synonym/longtail
           "current_ru_title": str,
           "tips": str,
-          "method": "ai" | "local",
+          "method": "ai" | "ai-opus" | "local",
           "rules": {step1..multivariant}
         }
     """
     ai_key = (settings.get("ai_api_key") or "").strip()
     ai_model = settings.get("ai_model") or "qwen-plus"
     ai_host = settings.get("ai_api_host") or "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    opus_key = (settings.get("opus_api_key") or "").strip()
+    opus_url = settings.get("opus_base_url") or "https://wawapii.com/v1"
 
     try:
         if ai_key:
             prompt = _build_prompt(product)
             result = await _call_qwen(prompt, ai_key, ai_model, ai_host)
             method = "ai"
+        elif opus_key:
+            # ai_api_key 空时，复用系统主用 opus 后端，避免掉回本地模板垃圾
+            prompt = _build_prompt(product)
+            result = await _call_opus_json(prompt, opus_key, opus_url)
+            method = "ai-opus"
         else:
             result = _local_generate(product)
             method = "local"
     except Exception as e:
-        result = _local_generate(product)
-        result["tips"] = f"AI 调用失败，已降级本地模板: {str(e)[:80]}"
-        method = "local-fallback"
+        # qwen 失败但 opus 可用 → 用 opus 兜底；都没有 → 本地模板
+        if ai_key and opus_key:
+            try:
+                result = await _call_opus_json(_build_prompt(product), opus_key, opus_url)
+                method = "ai-opus-fallback"
+            except Exception:
+                result = _local_generate(product)
+                result["tips"] = f"AI 调用失败，已降级本地模板: {str(e)[:80]}"
+                method = "local-fallback"
+        else:
+            result = _local_generate(product)
+            result["tips"] = f"AI 调用失败，已降级本地模板: {str(e)[:80]}"
+            method = "local-fallback"
+
+    result = _sanitize_result(result, product)
 
     return {
         "success": True,

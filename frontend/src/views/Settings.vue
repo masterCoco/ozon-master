@@ -176,29 +176,6 @@
         </div>
       </div>
 
-      <!-- 物流渠道（精简） -->
-      <div class="section">
-        <h4>物流渠道</h4>
-        <div class="form-row">
-          <div class="form-group">
-            <label>头程方式（中国&rarr;俄罗斯）</label>
-            <select v-model="form.first_mile_method" class="form-input">
-              <option value="air_economy">空运经济（8-15天）</option>
-              <option value="air_express">空运快线（5-10天）</option>
-              <option value="railway">铁路货运（20-35天）</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>尾程区域（Ozon派送）</label>
-            <select v-model="form.logistics_zone" class="form-input">
-              <option value="zone_1">莫斯科地区</option>
-              <option value="zone_2">中部地区</option>
-              <option value="zone_3">远东地区</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
       <!-- 1688 Cookie -->
       <div class="section">
         <h4>1688 Cookie配置</h4>
@@ -240,7 +217,7 @@
       <!-- Ozon API -->
       <div class="section">
         <h4>Ozon API配置</h4>
-        <p class="section-desc">在Ozon卖家后台 → 设置 → API密钥 中获取。</p>
+        <p class="section-desc">在Ozon卖家后台 → 设置 → API密钥 中获取；合同货币必须与卖家后台「设置-合同」中的结算货币一致。</p>
         <div class="form-row">
           <div class="form-group">
             <label>Client ID</label>
@@ -250,6 +227,17 @@
             <label>API Key</label>
             <input v-model="form.ozon_api_key" type="password" class="form-input" />
           </div>
+          <div class="form-group">
+            <label>合同结算货币</label>
+            <select v-model="form.ozon_currency" class="form-input">
+              <option value="RUB">RUB - 俄罗斯卢布</option>
+              <option value="CNY">CNY - 人民币（中国卖家常见）</option>
+              <option value="USD">USD - 美元</option>
+              <option value="KZT">KZT - 哈萨克斯坦坚戈</option>
+              <option value="BYN">BYN - 白俄罗斯卢布</option>
+            </select>
+            <span class="form-hint">非RUB时，售价会按上方汇率自动换算后再提交Ozon</span>
+          </div>
         </div>
       </div>
 
@@ -257,7 +245,7 @@
       <div class="section">
         <h4>AI生图与OSS配置</h4>
         <p class="section-desc">
-          配置 AI 商品图生成（Opus / koozhan.com 中转站）与图片存储（阿里 OSS）。生图流程：千问优化文案 → Opus 按 SKU 文生图（gpt-image-2） → 上传 OSS → 回填商品图。
+          配置 AI 商品图生成（wawapii.com 文本中转站）与图片存储（阿里 OSS）。生图流程：千问优化文案 → wawapii 按 SKU 文生图（gpt-image-2） → 上传 OSS → 回填商品图。
         </p>
         <div class="form-row" style="margin-top: 12px">
           <div class="form-group">
@@ -279,6 +267,20 @@
             <input v-model="form.oss_endpoint" type="text" placeholder="oss-cn-beijing.aliyuncs.com" class="form-input" />
           </div>
         </div>
+        <div class="form-row" style="margin-top: 14px">
+          <div class="form-group">
+            <label>视觉分析中转站地址（默认留空 = 与文本共用 wawapii）</label>
+            <input v-model="form.vision_base_url" type="text" placeholder="https://wawapii.com/v1（留空则用上方 wawapii 配置）" class="form-input" />
+          </div>
+          <div class="form-group">
+            <label>视觉分析 API Key（默认留空 = 与文本共用 wawapii）</label>
+            <input v-model="form.vision_api_key" type="password" class="form-input" />
+          </div>
+        </div>
+        <p class="section-desc" style="margin-top: 6px">
+          视觉分析（上传图片 → AI 看图提炼卖点/场景/生图 Prompt）默认与文本共用 wawapii 中转站
+          （Claude 系列原生支持视觉）。如你另有独立视觉端点，可在此单独填写覆盖；留空即自动沿用 wawapii 配置。
+        </p>
         <div class="form-row" style="margin-top: 14px">
           <button @click="testOss" :disabled="testingOss" class="btn-test">
             {{ testingOss ? '测试中...' : '测试 OSS 连接' }}
@@ -330,7 +332,7 @@
           <span class="tip-num">5</span>
           <div>
             <strong>配置 Opus + OSS 解锁 AI 生图</strong>
-            <p>填入 Opus (koozhan.com) 中转站配置与阿里 OSS 密钥，即可在「AI工作台」按 SKU 自动生图并上传回填</p>
+            <p>填入 wawapii 中转站配置与阿里 OSS 密钥，即可在「AI工作台」按 SKU 自动生图并上传回填</p>
           </div>
         </div>
       </div>
@@ -351,19 +353,21 @@ export default {
         default_margin: 30,
         default_logistics: 500,
         packaging_cost_rub: 15,
-        first_mile_method: 'air_economy',
-        logistics_zone: 'zone_1',
         ad_budget_pct: 5,
         return_loss_pct: 3,
         cookie_1688: '',
         ozon_api_key: '',
         ozon_client_id: '',
+        ozon_currency: 'RUB',
         ai_api_key: '',
         ai_model: 'deepseek-chat',
         oss_access_key_id: '',
         oss_access_key_secret: '',
         oss_bucket_name: 'aabbcc-112233',
         oss_endpoint: 'oss-cn-beijing.aliyuncs.com',
+        // 视觉分析（上传图片 AI 看图）中转站：默认留空 = 与文本共用 wawapii
+        vision_api_key: '',
+        vision_base_url: '',
         // 利润计算（严格对齐截图序号）
         per_item_commission_base: 15,       // ③ 每件佣金基数
         commission_exchange_rate: 0.0935,    // ③ 佣金汇率系数

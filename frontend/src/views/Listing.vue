@@ -144,7 +144,7 @@
             </div>
           </div>
           <div class="topbar-right">
-            <span class="topbar-meta">
+            <span class="topbar-meta clickable" @click="jumpToFirstIssue" title="点击跳到第一个未完成的模块">
               必填 {{ complianceDoneCount }}/{{ complianceTotal }}
               · <span :class="compliancePass ? 'text-ok' : 'text-bad'">{{ compliancePass ? '可上架' : '待补全' }}</span>
             </span>
@@ -172,6 +172,22 @@
               <div class="pane-header">
                 <h3>基础信息</h3>
                 <p class="pane-sub">标题是核心曝光位。点击右侧「AI 一键生成」按 Ozon 9 法则自动出 3 个候选</p>
+              </div>
+
+              <!-- 智能填充条：开页自动 + 一键补全 -->
+              <div class="smart-fill-bar">
+                <label class="auto-recog-switch">
+                  <input type="checkbox" v-model="autoGenerateCopy" />
+                  <span>开页自动生成文案（标题 / 描述 / 关键词）</span>
+                </label>
+                <label class="auto-recog-switch">
+                  <input type="checkbox" v-model="autoFillImages" />
+                  <span>无图时一键自动补图</span>
+                </label>
+                <button class="smart-fill-btn" @click="smartFillAll" :disabled="smartFilling">
+                  <span v-if="!smartFilling">⚡ 一键智能填充</span>
+                  <span v-else>智能填充中…</span>
+                </button>
               </div>
 
               <!-- 标题区块 — AI 生成入口 -->
@@ -257,9 +273,15 @@
               </div>
 
               <div class="field-block">
-                <label class="field-label">俄语描述（HTML/富文本）</label>
+                <div class="field-label-row">
+                  <label class="field-label">俄语描述（HTML/富文本）</label>
+                  <button class="btn-ai-generate mini" @click="generateDescription" :disabled="generatingDesc">
+                    <span v-if="!generatingDesc">✍️ AI 生成描述</span>
+                    <span v-else>生成中…</span>
+                  </button>
+                </div>
                 <textarea v-model="reviewProduct.description_ru" class="map-textarea" rows="3"
-                          placeholder="俄语商品描述，支持基础 HTML"></textarea>
+                          placeholder="俄语商品描述，支持基础 HTML；点上方按钮让 AI 基于商品自动撰写"></textarea>
               </div>
 
               <div class="field-block">
@@ -268,15 +290,17 @@
               </div>
 
               <div class="field-grid two-col">
-                <div class="field-block readonly">
+                <div class="field-block">
                   <label class="field-label">1688 进价</label>
-                  <div class="readonly-val">¥{{ reviewProduct.price_cny || '—' }}
-                    <a v-if="reviewProduct.source_url" :href="reviewProduct.source_url" target="_blank" class="info-link">查看</a>
-                  </div>
+                  <input v-model.number="reviewProduct.price_cny" @change="onPriceCnyChange" type="number" step="0.01" class="map-input" placeholder="¥ 进货价" />
+                  <a v-if="reviewProduct.source_url" :href="reviewProduct.source_url" target="_blank" class="info-link">查看来源</a>
                 </div>
-                <div class="field-block readonly">
-                  <label class="field-label">预估重量</label>
-                  <div class="readonly-val">{{ reviewProduct.weight_kg ? reviewProduct.weight_kg + ' kg' : '—' }}</div>
+                <div class="field-block">
+                  <label class="field-label">预估重量 (g)
+                    <a class="info-link" @click.prevent="applyLastPriceInputs">↺ 沿用上次</a>
+                  </label>
+                  <input v-model.number="reviewProduct.weight_g" @change="syncWeightFromG" type="number" class="map-input" placeholder="克" />
+                  <span class="hint-inline">≈ {{ (reviewProduct.weight_g ? (reviewProduct.weight_g / 1000).toFixed(3) : 0) }} kg</span>
                 </div>
               </div>
             </section>
@@ -289,7 +313,7 @@
               </div>
               <div class="field-grid two-col">
                 <div class="field-block">
-                  <label class="field-label">Ozon 售价 (₽) <span class="req">*</span></label>
+                  <label class="field-label">Ozon 售价 (₽) <span class="req">*</span> <a class="info-link" @click.prevent="showPricingDetail">查看计价</a></label>
                   <input v-model.number="reviewProduct.price_rub" type="number" class="map-input" placeholder="不含税售价" />
                 </div>
                 <div class="field-block">
@@ -415,13 +439,28 @@
                 <!-- 加载中 / 空状态 -->
                 <div v-if="!categoryAttributes.length" class="attr-empty-hint">
                   <span v-if="_restoring" class="hint-loading">正在加载属性...</span>
-                  <span v-else class="hint-error">属性未加载（请按 F12 打开控制台查看 [属性加载] 日志）</span>
+                  <span v-else class="hint-error">{{ attrLoadError || '属性未加载' }}</span>
                   <button class="btn-sm btn-primary-sm" @click="loadCategoryAttributes(reviewProduct.ozon_category_id)" style="margin-left:8px">
                     重新加载
                   </button>
                 </div>
 
                 <!-- 分组渲染 -->
+                <!-- 自动识图开关 + 必填未完成横幅 -->
+                <div class="attr-toolbar">
+                  <label class="auto-recog-switch">
+                    <input type="checkbox" v-model="autoRecognize" />
+                    <span>开页自动从图片识别属性（颜色 / 材质 / 类型）</span>
+                  </label>
+                  <span class="fill-hint">已填 {{ filledAttrCount }} / {{ categoryAttributes.length }} 项</span>
+                </div>
+                <div v-if="requiredMissingAttrs.length" class="attr-req-banner">
+                  ⚠️ 还有 <b>{{ requiredMissingAttrs.length }}</b> 项必填未完成（点标签直接去改）：
+                  <span v-for="a in requiredMissingAttrs" :key="a.id"
+                        class="miss-chip" @click="jumpToTab('category')">
+                    {{ attrNameCN(a.name) || a.name }}
+                  </span>
+                </div>
                 <div v-for="(label, groupKey) in attrGroupLabels" :key="groupKey">
                   <div v-if="groupedAttrs[groupKey].length" class="attr-group-card"
                        :class="{collapsed: collapsedGroups.has(groupKey), 'is-advanced': groupKey==='advanced'}">
@@ -437,18 +476,82 @@
 
                     <!-- 属性列表 -->
                     <div v-show="!collapsedGroups.has(groupKey)" class="attr-group-body">
-                      <div v-for="attr in groupedAttrs[groupKey]" :key="attr.id" class="attr-row-modern">
-                        <!-- 左侧：标签 -->
-                        <div class="attr-label-col">
-                          <span class="attr-cn-name">{{ attrNameCN(attr.name) || attr.name }}</span>
-                          <span class="attr-ru-name">{{ attr.name }}</span>
-                          <span v-if="attr.is_required" class="req-dot">必填</span>
-                          <span class="type-tag">{{ attr.type }}</span>
+                      <div v-for="attr in groupedAttrs[groupKey]" :key="attr.id"
+                           class="attr-card"
+                           :class="{required: attr.is_required, 'ai-filled': aiFilledAttrs[attr.id], missing: attr.is_required && isAttrEmpty(attr.id)}">
+                        <div class="attr-card-head">
+                          <span class="attr-card-cn">{{ attrNameCN(attr.name) || attr.name }}</span>
+                          <span v-if="attr.is_required" class="req-badge">必填</span>
+                          <span v-if="aiFilledAttrs[attr.id]" class="ai-badge" @click="clearAiFill(attr.id)" title="放弃AI识别结果，改手动填写">AI ✕</span>
                         </div>
-                        <!-- 右侧：输入控件 -->
-                        <div class="attr-input-col">
+                        <div class="attr-card-ru" :title="attr.name">{{ attr.name }}</div>
+                        <div class="attr-card-body">
+                          <!-- 品牌：默认「无品牌 Нет бренда」，中俄双语下拉 -->
+                          <div v-if="attr.name === 'Бренд'" class="brand-select-wrap">
+                            <select v-model="attrFilled[attr.id]" class="mod-select brand-select">
+                              <option v-for="opt in brandOptions" :key="opt.value" :value="opt.value">
+                                {{ opt.cn }} · {{ opt.value }}
+                              </option>
+                            </select>
+                            <span class="brand-badge">{{ (brandOptions.find(b => b.value === attrFilled[attr.id]) || {cn: attrFilled[attr.id]}).cn }}</span>
+                          </div>
+                          <!-- 原产国：国旗 + 中文下拉（默认中国） -->
+                          <div v-else-if="attr.name === 'Страна-изготовитель'" class="country-select-wrap">
+                            <select v-model="attrFilled[attr.id]" class="mod-select country-select">
+                              <option v-for="opt in countryOptions" :key="opt.value" :value="opt.value">
+                                {{ opt.flag }} {{ opt.cn }} · {{ opt.value }}
+                              </option>
+                            </select>
+                            <span class="country-badge">{{ (countryOptions.find(c => c.value === attrFilled[attr.id]) || {flag:'',cn:''}).flag }} {{ (countryOptions.find(c => c.value === attrFilled[attr.id]) || {cn:attrFilled[attr.id]}).cn }}</span>
+                          </div>
+                          <!-- 材质：中文输入 + 智能识别 + 常用选项 -->
+                          <div v-else-if="attr.name === 'Материал'" class="material-wrap">
+                            <div class="material-input-row">
+                              <input v-model="attrFilled[attr.id]" class="mod-input material-input"
+                                     placeholder="输入中文材质自动映射为俄语，或点识别"
+                                     @input="onMaterialInput(attr.id, $event.target.value)" />
+                              <button type="button" class="btn-sm btn-ghost"
+                                      :disabled="materialRecognizing[attr.id]"
+                                      @click="detectMaterialFromImages(attr)">
+                                {{ materialRecognizing[attr.id] ? '识别中…' : '🔍 从图片识别' }}
+                              </button>
+                            </div>
+                            <div class="material-hint">
+                              当前俄语值：{{ attrFilled[attr.id] || '未填写' }}
+                              <span v-if="ru2cnMaterial[attrFilled[attr.id]]" class="material-cn">（{{ ru2cnMaterial[attrFilled[attr.id]] }}）</span>
+                            </div>
+                            <div class="material-chips">
+                              <button v-for="opt in materialOptions" :key="opt.value" type="button"
+                                      :class="['chip', {active: attrFilled[attr.id] === opt.value}]"
+                                      @click.stop.prevent="attrFilled[attr.id] = opt.value">
+                                {{ opt.cn }} · {{ opt.value }}
+                              </button>
+                            </div>
+                          </div>
+                          <!-- 尺码：输入 + 对照表 -->
+                          <div v-else-if="attr.name === 'Размер'" class="size-wrap">
+                            <div class="size-input-row">
+                              <input v-model="attrFilled[attr.id]" class="mod-input size-input"
+                                     placeholder="例：M / L / 42 / 250mm / 均码"
+                                     @input="onSizeInput(attr.id, $event.target.value)" />
+                              <button type="button" class="btn-sm btn-ghost" @click="sizeChartVisible = true">📐 尺码对照表</button>
+                            </div>
+                            <div class="size-hint">Ozon 接受值：{{ attrFilled[attr.id] || '未填写' }}</div>
+                          </div>
+                          <!-- 颜色：中俄双语 chip，支持多选/单选 -->
+                          <div v-else-if="attr.name === 'Цвет' || attr.name === 'Цвет товара' || attr.name === 'Название цвета'" class="color-wrap">
+                            <div class="color-chips">
+                              <button v-for="opt in getAttrOptions(attr).length ? getAttrOptions(attr) : colorOptions" :key="opt.value" type="button"
+                                      :class="['chip', 'color-chip', {active: isAttrSelected(attr.id, opt.value)}]"
+                                      @click.stop.prevent="toggleAttrSelect(attr.id, opt.value)">
+                                <span class="color-dot" :style="{background: colorDotColor(opt.value)}"></span>
+                                {{ opt.cn || opt.label || opt.value }}
+                              </button>
+                            </div>
+                            <div class="color-hint">已选：{{ attrFilled[attr.id] || '未选择' }}</div>
+                          </div>
                           <!-- 多选芯片（优先用 API 字典，fallback 到硬编码） -->
-                          <div v-if="getAttrIsCollection(attr) && getAttrOptions(attr).length" class="multi-chips">
+                          <div v-else-if="getAttrIsCollection(attr) && getAttrOptions(attr).length" class="multi-chips">
                             <button v-for="opt in getAttrOptions(attr)" :key="opt.value" type="button"
                                    :class="['chip', {active: isAttrSelected(attr.id, opt.value)}]"
                                    @click.stop.prevent="toggleAttrSelect(attr.id, opt.value)">
@@ -491,8 +594,10 @@
                   <button class="btn-sm btn-primary-sm" @click="autoFillAttrs">
                     [智能填充] 根据产品自动填入默认值
                   </button>
+                  <button class="btn-sm btn-ghost" :disabled="attributeRecognizing" @click="detectAttributesFromImages">
+                    {{ attributeRecognizing ? '🖼️ 识别中…' : '🖼️ 从图片识别类型/颜色/材质' }}
+                  </button>
                   <button class="btn-sm btn-outline" @click="expandAllGroups">[全部展开]</button>
-                  <span class="fill-hint">已填 {{ filledAttrCount }} / {{ categoryAttributes.length }} 项</span>
                 </div>
               </div>
             </section>
@@ -543,17 +648,47 @@
                       {{ s.name }}
                     </button>
                   </div>
-                  <button class="btn-ai-gen" @click="generateListingImages"
-                          :disabled="generatingImages">
-                    <span v-if="generatingImages" class="spin">⟳</span>
-                    {{ generatingImages ? '生成中（约 30~60 秒）...' : '⚡ AI 补图' }}
-                  </button>
+                  <div class="ai-gen-actions">
+                    <button class="btn-ai-gen" @click="generateListingImages"
+                            :disabled="generatingImages">
+                      <span v-if="generatingImages" class="spin">⟳</span>
+                      {{ generatingImages ? '生成中（约 30~60 秒）...' : '⚡ AI 补图' }}
+                    </button>
+                    <button class="btn-img-tool" @click="refreshReviewProductImages(reviewProduct.id)"
+                            title="当从 AI 工作台生成图片后，点此刷新查看最新图库">
+                      刷新图库
+                    </button>
+                    <button class="btn-img-tool" @click="auditImages"
+                            :disabled="auditingImages"
+                            title="用视觉模型逐张检查 AI 图是否还原了真实产品，找出失真图">
+                      <span v-if="auditingImages" class="spin">⟳</span>
+                      {{ auditingImages ? '体检中...' : '🔍 一致性体检' }}
+                    </button>
+                    <button v-if="badImageCount > 0" class="btn-img-tool danger" @click="removeBadImages"
+                            :title="'一键剔除 ' + badImageCount + ' 张一致性低于 60 分的失真图'">
+                      剔除失真图（{{ badImageCount }}）
+                    </button>
+                  </div>
+                </div>
+                <div class="audit-summary" v-if="auditResult">
+                  <span class="qc-chip" :class="qcCls(auditResult.avg_score)">
+                    均分 {{ auditResult.avg_score == null ? '—' : auditResult.avg_score }}
+                  </span>
+                  <span class="audit-text">
+                    已检 {{ auditResult.checked }} 张 · 达标 {{ auditResult.passed }} · 失真 {{ auditResult.failed }}
+                    （阈值 {{ auditResult.min_score }}）{{ auditResult.failed > 0 ? '，建议剔除后再上架' : '，可放心上架' }}
+                  </span>
                 </div>
 
                 <div class="image-list">
                   <div v-for="item in filteredImages" :key="item.img.url" class="image-card" :class="{primary: item.idx===0}">
                     <img :src="item.img.url" class="thumb" referrerpolicy="no-referrer" @error="$event.target.style.display='none'" />
                     <span v-if="item.img.source==='ai'" class="ai-badge">AI</span>
+                    <span v-if="item.img.qc_score !== undefined && item.img.qc_score !== null"
+                          class="qc-tag" :class="qcCls(item.img.qc_score)"
+                          :title="'AI 生成图与原产品一致性得分：' + item.img.qc_score + ' / 100'">
+                      {{ item.img.qc_score }}
+                    </span>
                     <span v-if="item.img.sku_id" class="sku-tag" :title="skuName(item.img.sku_id)">{{ skuName(item.img.sku_id) }}</span>
                     <div class="image-actions">
                       <span v-if="item.idx===0" class="primary-badge">主图</span>
@@ -572,7 +707,7 @@
               <div class="field-grid two-col">
                 <div class="field-block">
                   <label class="field-label">包装重量 (g) <span class="req">*</span></label>
-                  <input v-model.number="reviewProduct.weight_g" type="number" class="map-input" placeholder="含包装，克" />
+                  <input v-model.number="reviewProduct.weight_g" @change="syncWeightFromG" type="number" class="map-input" placeholder="含包装，克" />
                 </div>
                 <div class="field-block">
                   <label class="field-label">尺寸单位</label>
@@ -750,10 +885,15 @@
         <div class="review-footer">
           <div class="footer-status">
             <span v-if="compliancePass" class="status-ok">所有必填项检查通过</span>
-            <span v-else class="status-bad">有 {{ complianceFailCount }} 项必填未完成</span>
+            <span v-else class="status-bad">有 {{ complianceFailCount + requiredMissingAttrs.length }} 项必填未完成</span>
           </div>
           <div v-if="listErrorMsg" class="list-error-box">
             <span class="list-error-text">上架失败：{{ listErrorMsg }}。请修正后点击下方「确认上架到 Ozon」重试。</span>
+          </div>
+          <div class="footer-nav">
+            <button class="btn-ghost" @click="prevTab">‹ 上一步</button>
+            <button class="btn-ghost" @click="jumpToFirstIssue">跳到未完成</button>
+            <button class="btn-ghost" @click="nextTab">下一步 ›</button>
           </div>
           <div class="footer-actions">
             <button @click="saveDraftNow" class="btn-secondary">保存草稿</button>
@@ -762,6 +902,88 @@
               {{ listing ? '上架中…' : (listErrorMsg ? '重试上架' : '确认上架到 Ozon') }}
             </button>
           </div>
+        </div>
+      </div>
+
+      <!-- 计价明细弹窗 -->
+      <div v-if="pricingDetailVisible && profitSummary" class="pricing-detail-mask" @click.self="pricingDetailVisible = false">
+        <div class="pricing-detail-modal">
+          <div class="pricing-detail-header">
+            <h4>计价明细</h4>
+            <button @click="pricingDetailVisible = false" class="btn-close" title="关闭">×</button>
+          </div>
+          <div class="pricing-detail-body">
+            <p class="pricing-formula">
+              成本价 = 进货价 + 每件佣金 + 运费起运价 + 重量×费率<br />
+              售价 = 成本价 ÷ (1 - 利润率% - 佣金% - 退货% - 优惠券% - 推广%)
+            </p>
+            <table class="pricing-table">
+              <tbody>
+                <tr><td>1688 进价</td><td>¥{{ profitSummary.price_cny }}</td></tr>
+                <tr><td>预估重量</td><td>{{ profitSummary.weight_g }} g</td></tr>
+                <tr class="section"><td colspan="2">成本明细（元）</td></tr>
+                <tr><td>每件佣金</td><td>¥{{ profitSummary.per_item_commission_cny }}</td></tr>
+                <tr><td>运费起运价</td><td>¥{{ profitSummary.base_freight_cny }}</td></tr>
+                <tr><td>重量运费</td><td>¥{{ profitSummary.weight_freight_cny }}</td></tr>
+                <tr class="pricing-total"><td>成本价</td><td>¥{{ profitSummary.cost_price_cny }}</td></tr>
+                <tr class="section"><td colspan="2">扣项费率</td></tr>
+                <tr><td>目标利润率</td><td>{{ profitSummary.params.target_margin_pct }}%</td></tr>
+                <tr><td>平台佣金率</td><td>{{ profitSummary.params.commission_pct }}%</td></tr>
+                <tr><td>退货损耗率</td><td>{{ profitSummary.params.return_loss_pct }}%</td></tr>
+                <tr><td>优惠券率</td><td>{{ profitSummary.params.coupon_pct }}%</td></tr>
+                <tr><td>推广费率</td><td>{{ profitSummary.params.ad_budget_pct }}%</td></tr>
+                <tr><td>合计扣项</td><td>{{ profitSummary.total_deduction_pct }}%</td></tr>
+                <tr class="section"><td colspan="2">定价结果</td></tr>
+                <tr><td>P（元）</td><td>¥{{ profitSummary.selling_price_cny }}</td></tr>
+                <tr class="pricing-total"><td>P（卢布）/ Ozon 售价</td><td>{{ profitSummary.selling_price }} ₽</td></tr>
+                <tr><td>预计利润（元）</td><td>¥{{ profitSummary.profit_cny }}</td></tr>
+                <tr><td>预计利润（卢布）</td><td>{{ profitSummary.profit_rub }} ₽</td></tr>
+                <tr><td>实际利润率</td><td>{{ profitSummary.margin_pct }}%</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 尺码对照表弹窗 -->
+    <div v-if="sizeChartVisible" class="pricing-detail-mask size-chart-mask" @click.self="sizeChartVisible = false">
+      <div class="pricing-detail-modal size-chart-modal">
+        <div class="pricing-detail-header">
+          <h4>📐 尺码对照表（中国码 → 俄码/国际码）</h4>
+          <button @click="sizeChartVisible = false" class="btn-close" title="关闭">×</button>
+        </div>
+        <div class="size-chart-tabs">
+          <button v-for="tab in [{k:'apparel',l:'服装'},{k:'shoes',l:'鞋类'},{k:'gloves',l:'手套'}]" :key="tab.k"
+                  :class="['size-chart-tab', {active: sizeChartTab === tab.k}]"
+                  @click="sizeChartTab = tab.k">{{ tab.l }}</button>
+        </div>
+        <div class="pricing-detail-body size-chart-body">
+          <table v-if="sizeChartTab === 'apparel'" class="size-chart-table">
+            <thead><tr><th>中国码</th><th>国际码</th><th>俄码</th><th>胸围(cm)</th><th>腰围(cm)</th><th>臀围(cm)</th></tr></thead>
+            <tbody>
+              <tr v-for="row in sizeChartData.apparel" :key="row.cn" @click="pickSize(row.intl)">
+                <td><b>{{ row.cn }}</b></td><td>{{ row.intl }}</td><td>{{ row.ru }}</td><td>{{ row.bust }}</td><td>{{ row.waist }}</td><td>{{ row.hip }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <table v-else-if="sizeChartTab === 'shoes'" class="size-chart-table">
+            <thead><tr><th>中国码</th><th>欧码(EU)</th><th>俄码</th><th>脚长(cm)</th></tr></thead>
+            <tbody>
+              <tr v-for="row in sizeChartData.shoes" :key="row.cn" @click="pickSize(row.eu)">
+                <td><b>{{ row.cn }}</b></td><td>{{ row.eu }}</td><td>{{ row.ru }}</td><td>{{ row.foot }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <table v-else class="size-chart-table">
+            <thead><tr><th>掌围(cm)</th><th>国际码</th><th>俄码</th><th>中文</th></tr></thead>
+            <tbody>
+              <tr v-for="row in sizeChartData.gloves" :key="row.intl" @click="pickSize(row.intl)">
+                <td><b>{{ row.palm }}</b></td><td>{{ row.intl }}</td><td>{{ row.ru }}</td><td>{{ row.cn }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="size-chart-tip">提示：点击表格中的尺码即可自动填入「尺码」字段。若商品为均码，可直接填写「Универсальный」。</p>
         </div>
       </div>
     </div>
@@ -790,6 +1012,9 @@ export default {
   components:  { PipelineStepper },
   data() {
     return {
+      // 系统设置（用于上架货币、汇率等）
+      settings: { ozon_currency: 'RUB', exchange_rate: 12 },
+
       products: [],
       records: [],
       selected: [],
@@ -803,14 +1028,22 @@ export default {
       // 上架审核
       reviewProduct: null,
       profitSummary: null,
+      pricingDetailVisible: false,
       categorySuggestions: [],
       bestMatchInfo: null,
       categoryAutoFilled: false,
       categoryAttributes: [],
       attrFilled:  {},
+      aiFilledAttrs: {},
+      autoRecognize: true,
+      autoFillImages: true,   // 一键智能填充时，若商品无图则自动 AI 补图（仅无图触发）
+      autoGenerateCopy: true,    // 开页自动生成文案（标题/描述/关键词）
+      generatingDesc: false,     // 描述生成中
+      smartFilling: false,       // 一键智能填充中
+      attrLoadError: '',
       // ===== 上架草稿（localStorage 自动保存/恢复） =====
       // 需要持久化的可编辑字段白名单
-      draftFields: ['title_ru','offer_id','barcode','description_ru','keywords','price_rub','old_price','profit_margin','vat','ozon_category_id','ozon_type_id','description_category_id','images','weight_g','dimension_unit','weight_unit'],
+      draftFields: ['title_ru','offer_id','barcode','description_ru','keywords','price_cny','price_rub','old_price','profit_margin','vat','ozon_category_id','ozon_type_id','description_category_id','images','weight_kg','weight_g','dimension_unit','weight_unit'],
       draftRestored: false,        // 当前是否处于"已恢复草稿"状态
       lastDraftSavedAt: null,      // 最近一次恢复草稿的保存时间
       draftIds: new Set(),         // 哪些商品存在本地草稿（用于列表"继续编辑"标记）
@@ -985,6 +1218,115 @@ export default {
       // 支持多选的属性名（Ozon 后台允许多值，用逗号分隔存储）
       // 注意：Ozon API 不同类目可能返回 Цвет 或 Цвет товара，两者都兼容
       ozonMultiAttrs: new Set(['Особенности', 'Цвет', 'Цвет товара', 'Комплектация']),
+      // === 中文友好属性控件状态 ===
+      countryOptions: [
+        { value: 'Китай', cn: '中国', flag: '🇨🇳' },
+        { value: 'Россия', cn: '俄罗斯', flag: '🇷🇺' },
+        { value: 'Германия', cn: '德国', flag: '🇩🇪' },
+        { value: 'Турция', cn: '土耳其', flag: '🇹🇷' },
+        { value: 'Беларусь', cn: '白俄罗斯', flag: '🇧🇾' },
+        { value: 'Италия', cn: '意大利', flag: '🇮🇹' },
+        { value: 'Франция', cn: '法国', flag: '🇫🇷' },
+        { value: 'Индия', cn: '印度', flag: '🇮🇳' },
+        { value: 'Вьетнам', cn: '越南', flag: '🇻🇳' },
+        { value: 'Польша', cn: '波兰', flag: '🇵🇱' },
+        { value: 'Казахстан', cn: '哈萨克斯坦', flag: '🇰🇿' },
+      ],
+      materialOptions: [
+        { value: 'Кожа', cn: '牛皮/皮革' },
+        { value: 'Кожа сплит', cn: '二层皮' },
+        { value: 'Кевлар', cn: '凯夫拉/芳纶' },
+        { value: 'Хлопок', cn: '棉' },
+        { value: 'Нитрил', cn: '丁腈橡胶' },
+        { value: 'Латекс', cn: '乳胶' },
+        { value: 'Полиэстер', cn: '聚酯纤维' },
+        { value: 'Нейлон', cn: '尼龙' },
+        { value: 'Спандекс', cn: '氨纶' },
+        { value: 'Силикон', cn: '硅胶' },
+        { value: 'Кожа + Кевлар', cn: '皮+凯夫拉' },
+        { value: 'Кожа + Огнестойкая нить', cn: '皮+防火线缝制' },
+        { value: 'Полиуретан', cn: '聚氨酯' },
+        { value: 'Брезент', cn: '帆布' },
+        { value: 'Текстиль', cn: '纺织品' },
+      ],
+      brandOptions: [
+        { value: 'Нет бренда', cn: '无品牌' },
+        { value: 'Ozon Global', cn: 'Ozon Global' },
+        { value: 'Unbranded', cn: '通用无牌' },
+      ],
+      colorOptions: [
+        { value: 'Желтый', cn: '黄色/姜黄' },
+        { value: 'Коричневый', cn: '棕色/黄褐' },
+        { value: 'Черный', cn: '黑色' },
+        { value: 'Красный', cn: '红色' },
+        { value: 'Синий', cn: '蓝色' },
+        { value: 'Белый', cn: '白色' },
+        { value: 'Зеленый', cn: '绿色' },
+        { value: 'Оранжевый', cn: '橙色' },
+        { value: 'Серый', cn: '灰色' },
+        { value: 'Разноцветный', cn: '多色/混色' },
+      ],
+      attributeRecognizing: false,
+      cn2ruMaterial: {
+        '牛皮': 'Кожа', '皮革': 'Кожа', '真皮': 'Кожа',
+        '二层皮': 'Кожа сплит', ' split': 'Кожа сплит',
+        '凯夫拉': 'Кевлар', '芳纶': 'Кевлар',
+        '棉': 'Хлопок', '纯棉': 'Хлопок',
+        '丁腈': 'Нитрил', '丁晴': 'Нитрил', '丁腈橡胶': 'Нитрил',
+        '乳胶': 'Латекс', '橡胶': 'Латекс',
+        '聚酯纤维': 'Полиэстер', '涤纶': 'Полиэстер',
+        '尼龙': 'Нейлон', '锦纶': 'Нейлон',
+        '氨纶': 'Спандекс',
+        '硅胶': 'Силикон',
+        '聚氨酯': 'Полиуретан',
+        '帆布': 'Брезент',
+        '纺织品': 'Текстиль',
+      },
+      ru2cnMaterial: {
+        'Кожа': '牛皮/皮革', 'Кожа сплит': '二层皮', 'Кевлар': '凯夫拉/芳纶',
+        'Хлопок': '棉', 'Нитрил': '丁腈橡胶', 'Латекс': '乳胶',
+        'Полиэстер': '聚酯纤维', 'Нейлон': '尼龙', 'Спандекс': '氨纶',
+        'Силикон': '硅胶', 'Кожа + Кевлар': '皮+凯夫拉',
+        'Кожа + Огнестойкая нить': '皮+防火线缝制',
+        'Полиуретан': '聚氨酯', 'Брезент': '帆布', 'Текстиль': '纺织品',
+      },
+      sizeChartVisible: false,
+      sizeChartData: {
+        // 服装类：中国码 / 国际码 / 俄码 对照
+        apparel: [
+          { cn: 'XS', intl: 'XS', ru: '40-42', bust: '78-82', waist: '60-64', hip: '84-88' },
+          { cn: 'S', intl: 'S', ru: '42-44', bust: '82-86', waist: '64-68', hip: '88-92' },
+          { cn: 'M', intl: 'M', ru: '44-46', bust: '86-90', waist: '68-72', hip: '92-96' },
+          { cn: 'L', intl: 'L', ru: '46-48', bust: '90-94', waist: '72-76', hip: '96-100' },
+          { cn: 'XL', intl: 'XL', ru: '48-50', bust: '94-98', waist: '76-80', hip: '100-104' },
+          { cn: 'XXL', intl: 'XXL', ru: '50-52', bust: '98-102', waist: '80-84', hip: '104-108' },
+          { cn: 'XXXL', intl: '3XL', ru: '52-54', bust: '102-106', waist: '84-88', hip: '108-112' },
+        ],
+        // 鞋类：中国码 / 欧码 / 俄码 对照
+        shoes: [
+          { cn: '35', eu: '35', ru: '34', foot: '22.0' },
+          { cn: '36', eu: '36', ru: '35', foot: '22.5' },
+          { cn: '37', eu: '37', ru: '36', foot: '23.0' },
+          { cn: '38', eu: '38', ru: '37', foot: '23.5' },
+          { cn: '39', eu: '39', ru: '38', foot: '24.0' },
+          { cn: '40', eu: '40', ru: '39', foot: '24.5' },
+          { cn: '41', eu: '41', ru: '40', foot: '25.0' },
+          { cn: '42', eu: '42', ru: '41', foot: '25.5' },
+          { cn: '43', eu: '43', ru: '42', foot: '26.0' },
+          { cn: '44', eu: '44', ru: '43', foot: '26.5' },
+        ],
+        // 手套类：掌围(cm) / 国际码 / 俄码
+        gloves: [
+          { palm: '17-18', intl: 'XS', ru: '6', cn: '特小' },
+          { palm: '18-19', intl: 'S', ru: '7', cn: '小' },
+          { palm: '19-20', intl: 'M', ru: '8', cn: '中' },
+          { palm: '20-21', intl: 'L', ru: '9', cn: '大' },
+          { palm: '21-22', intl: 'XL', ru: '10', cn: '特大' },
+          { palm: '22-23', intl: 'XXL', ru: '11', cn: '超大' },
+        ],
+      },
+      sizeChartTab: 'apparel',
+      materialRecognizing: {},
       // 属性分组折叠状态（默认只折叠"高级选项"）
       collapsedGroups: new Set(['advanced']),
       activeTab: 'basic',
@@ -1025,6 +1367,9 @@ export default {
 
       // AI 补图（media tab 内直接调用，不跳出弹窗）
       generatingImages: false,
+      // 图库一致性体检（找出历史失真 AI 图）
+      auditingImages: false,
+      auditResult: null,
       genStyle: 'white_bg',
       genStylePresets: [
         { key: 'white_bg',   name: '纯白底电商图' },
@@ -1074,7 +1419,7 @@ export default {
     },
     compliancePass() {
       const c = this.complianceChecks
-      return c.title && c.price && c.category && c.images && c.weight && c.sku
+      return c.title && c.price && c.category && c.images && c.weight && c.sku && this.requiredMissingAttrs.length === 0
     },
     complianceTotal() {
       return 6
@@ -1144,6 +1489,11 @@ export default {
         v !== null && v !== undefined && v !== '' && String(v).trim() !== ''
       ).length
     },
+    requiredMissingAttrs() {
+      if (!this.categoryAttributes.length) return []
+      return this.categoryAttributes.filter(a => a.is_required && this.isAttrEmpty(a.id))
+    },
+    attrMissingCount() { return this.requiredMissingAttrs.length },
     tabDone() {
       const c = this.complianceChecks
       return {
@@ -1181,6 +1531,12 @@ export default {
       })
       return out
     },
+    // 图库里一致性低于 60 分的失真图数量（体检后才有值）
+    badImageCount() {
+      return (this.reviewProduct?.images || []).filter(
+        i => i && typeof i === 'object' && Number.isFinite(Number(i.qc_score)) && Number(i.qc_score) < 60
+      ).length
+    },
     previewMainImg() {
       const imgs = (this.reviewProduct?.images || [])
       const first = imgs[0]
@@ -1191,16 +1547,22 @@ export default {
     },
     ozonPayloadPreview() {
       const p = this.reviewProduct || {}
+      const currency = (this.settings.ozon_currency || 'RUB').toUpperCase()
+      const rate = Number(this.settings.exchange_rate) || 12
+      const priceRub = Number(p.price_rub) || 0
+      const oldPrice = Number(p.old_price) || 0
+      const priceSent = currency === 'RUB' ? priceRub : (priceRub / rate)
+      const oldPriceSent = currency === 'RUB' ? oldPrice : (oldPrice / rate)
       const payload = {
         items: [{
           offer_id: p.offer_id || '',
           name: (p.title_ru || '').slice(0, 500),
-          price: String(p.price_rub || 0),
-          old_price: p.old_price ? String(p.old_price) : undefined,
+          price: priceSent ? priceSent.toFixed(2) : String(priceRub || 0),
+          old_price: oldPriceSent ? oldPriceSent.toFixed(2) : (oldPrice ? String(oldPrice) : undefined),
           vat: p.vat || '0.2',
-          currency_code: 'RUB',
-        type_id: p.ozon_type_id || 0,
-        description_category_id: p.ozon_category_id || 0,
+          currency_code: currency,
+          type_id: p.ozon_type_id || 0,
+          description_category_id: p.ozon_category_id || 0,
           images: (p.images || []).slice(0, 10),
           weight: p.weight_g || 300,
           weight_unit: 'g',
@@ -1222,13 +1584,33 @@ export default {
     },
   },
   async mounted() {
+    window.addEventListener('keydown', this._onEsc)
+    try {
+      const res = await axios.get('/api/settings')
+      if (res.data && typeof res.data === 'object') {
+        this.settings = {
+          ozon_currency: res.data.ozon_currency || 'RUB',
+          exchange_rate: Number(res.data.exchange_rate) || 12,
+        }
+      }
+    } catch (e) { /* ignore */ }
     await Promise.all([this.loadProducts(), this.loadRecords(), this.checkOzonStatus()])
     // PM P0-5 修复：商品列表带 product_id 跳转时，自动打开审核弹窗
     const pid = this.$route.query.product_id
+    const needRefresh = this.$route.query.refresh === '1'
     if (pid) {
-      const p = this.products.find(x => x.id === Number(pid))
-      if (p) this.openReview(p)
+      let p = this.products.find(x => x.id === Number(pid))
+      if (p) {
+        this.openReview(p)
+        // 从 AI 工作台生图后跳转带 refresh=1：重新拉取最新图库，避免 reviewProduct 是旧克隆
+        if (needRefresh) {
+          this.refreshReviewProductImages(p.id)
+        }
+      }
     }
+  },
+  beforeDestroy() {
+    window.removeEventListener('keydown', this._onEsc)
   },
   methods:  {
     async checkOzonStatus() {
@@ -1301,10 +1683,15 @@ export default {
     getAttrOptions(attr) {
       // 1. 优先：API 返回的 dictionary（Ozon 真实合法值）
       const apiDict = attr.dictionary || []
+      // 硬编码中文对照表（优先匹配中文 label）
+      const labelMap = (this.ozonAttrDicts[attr.name] || []).reduce((m, o) => {
+        m[o.value] = o.label || o.cn || o.value
+        return m
+      }, {})
       if (apiDict.length) {
         return apiDict.map(d => ({
           value: d.value,
-          label: d.value,  // Ozon 值就是俄语，直接展示
+          label: labelMap[d.value] || d.value,  // 有中文对照就显示中文+俄语，否则只显示俄语
           id: d.id,
         }))
       }
@@ -1371,8 +1758,67 @@ export default {
         'Озон.Видеообложка: ссылка': '视频封面链接',
         'Название файла PDF': 'PDF文件名',
         'Документ PDF': 'PDF文档链接',
+        // === 更多高频属性（手工补充翻译，减少裸俄语）===
+        'Цвет': '颜色',
+        'Вид': '款式/种类',
+        'Форма': '形状',
+        'Длина, мм': '长度(mm)',
+        'Ширина, мм': '宽度(mm)',
+        'Высота, мм': '高度(mm)',
+        'Диаметр, мм': '直径(mm)',
+        'Объем, л': '容量(L)',
+        'Вес, г': '重量(g)',
+        'Мощность, Вт': '功率(W)',
+        'Напряжение, В': '电压(V)',
+        'Частота, Гц': '频率(Hz)',
+        'Тип электропитания': '供电方式',
+        'Количество в упаковке': '包装数量',
+        'Количество в наборе': '套装数量',
+        'Пол': '适用性别',
+        'Возраст': '适用年龄',
+        'Сезон': '适用季节',
+        'Стиль': '风格',
+        'Цветовая температура': '色温',
+        'Материал корпуса': '外壳材质',
+        'Материал наполнителя': '填充材质',
+        'Плотность, г/м²': '克重(g/㎡)',
+        'Размер упаковки': '包装尺寸',
+        'Тип упаковки': '包装类型',
+        'Страна бренда': '品牌所属国',
+        'Год выпуска': '上市年份',
+        'Серия': '系列',
+        'Модель': '型号',
+        'Артикул': '货号',
+        'Совместимость': '兼容性/适配',
+        'Область применения': '适用领域',
+        'Класс защиты': '防护等级',
+        'Степень защиты IP': 'IP防护等级',
+        'Сертификат': '认证',
+        'Срок службы': '使用寿命',
+        'Инструкция': '说明书',
+        'Гарантийный срок': '保修期限',
+        'Количество предметов': '件数',
+        'Особенности ухода': '护理说明',
+        'Тип крепления': '安装方式',
+        'Материал подошвы': '鞋底材质',
+        'Высота каблука, см': '鞋跟高度(cm)',
+        'Полнота': '鞋宽/肥瘦',
+        'Размерник': '尺码标准',
+        'Длина стельки, см': '鞋垫长度(cm)',
+        'Тип застежки': '闭合方式',
       }
       return map[ruName] || null
+    },
+    isAttrEmpty(attrId) {
+      const v = this.attrFilled[attrId]
+      return v === null || v === undefined || String(v).trim() === ''
+    },
+    clearAiFill(attrId) {
+      if (this.aiFilledAttrs[attrId]) {
+        this.$delete(this.aiFilledAttrs, attrId)
+      }
+      // 清空该属性值，交由必填校验红框提示，用户手动填写
+      this.attrFilled[attrId] = ''
     },
     // 属性智能默认值提示（根据俄语属性名返回建议值）
     attrPlaceholder(ruName, attrType) {
@@ -1406,6 +1852,14 @@ export default {
       const s = (this.reviewProduct?.skus || []).find(x => x.sku_id === skuId)
       return s ? s.name: ''
     },
+    // AI 生成图的「与原产品一致性」得分配色：>=75 绿 / >=60 橙 / <60 红
+    qcCls(score) {
+      const s = Number(score)
+      if (!Number.isFinite(s)) return ''
+      if (s >= 75) return 'ok'
+      if (s >= 60) return 'warn'
+      return 'bad'
+    },
     imgUrl(x) {
       return typeof x === 'string' ? x: (x?.url || '')
     },
@@ -1430,10 +1884,17 @@ export default {
       this.categoryAutoFilled = false
       this.categoryAttributes = []
       this.attrFilled = {}
+      this.aiFilledAttrs = {}
       this.activeTab = 'basic'
       this.forbiddenWords = this.scanForbiddenWords(cloned)
       this.titleVariants = []
       this.titleTags = []
+      // 进价 / 克重空值自动带出上次记录，省去重复输入（仅在为空时）
+      const mem = this.lastPriceInputs()
+      if (mem) {
+        if (!this.reviewProduct.price_cny) this.reviewProduct.price_cny = mem.price_cny || ''
+        if (!this.reviewProduct.weight_g) this.reviewProduct.weight_g = mem.weight_g || ''
+      }
       if (this.reviewProduct.price_cny) {
         this.calcProfitSummary()
       }
@@ -1444,7 +1905,31 @@ export default {
       this.lastDraftSavedAt = null
       this._restoreAfterLoad = !!this._pendingDraft
       this._restoring = true
-      this.suggestOzonCategory().finally(() => { this._restoring = false })
+      // 优先用商品已有的类目 ID 立刻加载属性；推荐接口仅作为刷新/兜底
+      if (this.reviewProduct.ozon_category_id) {
+        this.loadCategoryAttributes(this.reviewProduct.ozon_category_id).then(() => {
+          // 开页自动从图片识别颜色/材质/类型（用户可在开关处关闭）
+          if (this.autoRecognize && (this.reviewProduct.images || []).length) {
+            this.detectAttributesFromImages(true)
+          }
+          // 开页自动生成文案（标题/描述/关键词），开关可关
+          if (this.autoGenerateCopy) this._autoGenCopy()
+        })
+      } else if (this.autoGenerateCopy) {
+        // 无类目时仍先生成文案（识图需类目属性，单独跳过）
+        this._autoGenCopy()
+      }
+      this.suggestOzonCategory().finally(() => { /* 保持 _restoring 由 loadCategoryAttributes 控制 */ })
+    },
+    // 开页自动生成文案（标题/描述/关键词），仅在对应字段为空时触发，不覆盖已填内容
+    _autoGenCopy() {
+      if (!this.reviewProduct || !this.autoGenerateCopy) return
+      if (!this.reviewProduct.title_ru || this.titleTags.length === 0) {
+        this.generateTitle(true)
+      }
+      if (!this.reviewProduct.description_ru) {
+        this.generateDescription(true)
+      }
     },
     scanForbiddenWords(p) {
       const text = `${p.title_ru||''} ${p.description_ru||''}`.toLowerCase()
@@ -1469,6 +1954,61 @@ export default {
       if (!this.reviewProduct.images) return
       this.reviewProduct.images = this.reviewProduct.images.filter((_, i) => i !== idx)
     },
+    async refreshReviewProductImages(productId, silent = false) {
+      if (!productId) return
+      try {
+        const fresh = await axios.get(`/api/products/${productId}`)
+        if (fresh.data && this.reviewProduct && this.reviewProduct.id === productId) {
+          this.reviewProduct.images = fresh.data.images || this.reviewProduct.images
+          this.reviewProduct.skus = fresh.data.skus || this.reviewProduct.skus
+          const newCount = (this.reviewProduct.images || []).length
+          // silent: 体检后内部刷新，避免和体检结果 toast 撞在一起
+          if (!silent) this.showToast(`图库已刷新，当前 ${newCount} 张`, 'success')
+        }
+      } catch (e) {
+        console.error('刷新图库失败', e)
+      }
+    },
+    // 图库一致性体检：拿第一张真实采集图做基准，给每张 AI 图打分并写回，找出失真图
+    async auditImages() {
+      if (!this.reviewProduct || !this.reviewProduct.id) {
+        this.showToast('未选择商品', 'error'); return
+      }
+      this.auditingImages = true
+      this.auditResult = null
+      try {
+        const res = await axios.post('/api/ai-workbench/audit-product-images', {
+          product_id: this.reviewProduct.id,
+          min_score: 60,
+          only_ai: true,
+          force: true,
+        }, { timeout: 300000 })
+        if (res.data.success) {
+          this.auditResult = res.data
+          // 体检结果已写库，重新拉一次让分数徽章显示出来
+          await this.refreshReviewProductImages(this.reviewProduct.id, true)
+          this.showToast(res.data.message || '体检完成', res.data.failed > 0 ? 'warning' : 'success')
+        } else {
+          this.showToast('体检失败：' + (res.data.error || '未知'), 'error')
+        }
+      } catch (e) {
+        this.showToast('体检失败：' + (e.response?.data?.error || e.message), 'error')
+      } finally {
+        this.auditingImages = false
+      }
+    },
+    // 一键剔除失真图（只改本地草稿，保存商品时才真正落库，误删可关弹窗放弃）
+    removeBadImages() {
+      const imgs = this.reviewProduct?.images || []
+      const before = imgs.length
+      const kept = imgs.filter(
+        i => !(i && typeof i === 'object' && Number.isFinite(Number(i.qc_score)) && Number(i.qc_score) < 60)
+      )
+      const removed = before - kept.length
+      if (!removed) { this.showToast('没有需要剔除的失真图', 'info'); return }
+      this.reviewProduct.images = kept
+      this.showToast(`已剔除 ${removed} 张失真图，点「保存」后生效`, 'success')
+    },
     async generateListingImages() {
       // media tab 内的 AI 补图：调统一生图端点，生成后自动 reload 当前商品图
       if (!this.reviewProduct || !this.reviewProduct.id) {
@@ -1479,9 +2019,15 @@ export default {
         const res = await axios.post('/api/images/generate-listing-v2', {
           product_id: this.reviewProduct.id,
           style_preset: this.genStyle,
-        }, { timeout: 180000 })
+          // 上架图必须是"这件商品"，走严格还原 + 一致性质检（低分自动重生成一次）
+          fidelity: 'strict',
+          verify: true,
+        }, { timeout: 300000 })
         if (res.data.success) {
-          this.showToast(res.data.message || `AI 补图完成！${res.data.generated || 0} 张已存入图库`, 'success')
+          const qc = res.data.qc
+          const qcTip = qc ? `（一致性均分 ${qc.avg_score}，${qc.failed} 张待复核）` : ''
+          this.showToast((res.data.message || `AI 补图完成！${res.data.generated || 0} 张已存入图库`) + qcTip,
+            qc && qc.failed > 0 ? 'warning' : 'success')
           // 重新拉取商品，刷新图片
           const fresh = await axios.get(`/api/products/${this.reviewProduct.id}`)
           if (fresh.data) {
@@ -1532,25 +2078,26 @@ export default {
           this.categorySuggestions = res.data.suggestions || []
           if (res.data.best_match) {
             const bm = res.data.best_match
-            // 始终用 API 最新值覆盖（旧 ID 如 17030600 已失效，必须刷新）
             // ⚠️ 字段映射：ozon_type_id=type_id, ozon_category_id=description_category_id（与 DB 模型一致）
-            const oldId = this.reviewProduct.ozon_category_id
-            const isNew = (bm.category_id !== oldId)
-            this.reviewProduct.ozon_type_id = bm.category_id
-            this.reviewProduct.ozon_category_id = bm.description_category_id || bm.category_id
-            this.bestMatchInfo = bm
-            this.categoryAutoFilled = true
-            // 用最新的 description_category_id 加载属性
-            const attrCatId = bm.description_category_id || bm.category_id
-            console.log('[类目推荐] 最佳匹配(旧接口):', bm, '→ 加载属性 dcid=', attrCatId)
-            this.loadCategoryAttributes(attrCatId)
-            if (isNew && oldId) {
-              console.log(`[类目刷新] ${oldId} → ${bm.category_id} (dcid=${attrCatId})`)
+            const newTypeId = bm.category_id
+            const newCatId = bm.description_category_id || bm.category_id
+            const oldCatId = this.reviewProduct.ozon_category_id
+            const isNew = (newCatId !== oldCatId)
+            if (isNew || !oldCatId) {
+              this.reviewProduct.ozon_type_id = newTypeId
+              this.reviewProduct.ozon_category_id = newCatId
+              this.bestMatchInfo = bm
+              this.categoryAutoFilled = true
+              console.log('[类目推荐] 最佳匹配(旧接口):', bm, '→ 加载属性 dcid=', newCatId)
+              this.loadCategoryAttributes(newCatId)
+            } else {
+              console.log('[类目推荐] 推荐类目与当前一致，跳过刷新:', newCatId)
             }
           }
         }
       } catch (e) {
         console.error('类目推荐失败', e)
+        // 若已有类目则保留，不再清空
       }
     },
     onCategoryChange() {
@@ -1561,7 +2108,12 @@ export default {
         // 正确映射：ozon_type_id=type_id, ozon_category_id=description_category_id
         this.reviewProduct.ozon_category_id = sel.description_category_id || sel.category_id
       }
-      this.loadCategoryAttributes(this.reviewProduct.ozon_category_id)
+      const catId = this.reviewProduct.ozon_category_id
+      if (catId && catId !== (this.bestMatchInfo?.description_category_id || this.bestMatchInfo?.category_id)) {
+        this.loadCategoryAttributes(catId)
+      } else if (!this.categoryAttributes.length) {
+        this.loadCategoryAttributes(catId)
+      }
     },
     // ===== 增强类目搜索（v2 接口） =====
     onCategorySearch() {
@@ -1603,10 +2155,15 @@ export default {
     },
     selectCategoryFromSearch(r) {
       // 从搜索结果选择类目：同时设置 type_id 和 description_category_id
+      const newCatId = r.description_category_id || r.type_id
+      if (newCatId === this.reviewProduct.ozon_category_id && this.categoryAttributes.length) {
+        console.log('[选择类目] 与当前类目相同，跳过重载')
+        return
+      }
       this.reviewProduct.ozon_type_id = r.type_id
-      this.reviewProduct.ozon_category_id = r.description_category_id
+      this.reviewProduct.ozon_category_id = newCatId
       this.bestMatchInfo = {
-        name_cn: r.path_cn.split(' > ').pop() || r.type_name,
+        name_cn: (r.path_cn || '').split(' > ').pop() || r.type_name,
         name_ru: r.type_name,
         category_id: r.type_id,
         description_category_id: r.description_category_id,
@@ -1615,14 +2172,17 @@ export default {
       this.categoryAutoFilled = true
       console.log('[选择类目]', r)
       // 加载属性
-      this.loadCategoryAttributes(r.description_category_id)
+      this.loadCategoryAttributes(newCatId)
     },
     async loadCategoryAttributes(categoryId) {
       if (!categoryId) {
         console.warn('[属性加载] categoryId 为空，跳过')
         this.categoryAttributes = []
+        this.attrLoadError = '缺少类目 ID，请重新选择 Ozon 类目'
         return
       }
+      this._restoring = true
+      this.attrLoadError = ''
       try {
         // categoryId = description_category_id（父类目ID），type_id = 商品类型ID
         const typeId = this.reviewProduct.ozon_type_id || this.reviewProduct.ozon_category_id || 0
@@ -1631,6 +2191,7 @@ export default {
         console.log('[属性加载] 响应:', res.data)
         if (res.data.success) {
           this.categoryAttributes = res.data.attributes || []
+          this.attrLoadError = this.categoryAttributes.length ? '' : '该类目下暂无属性'
           console.log('[属性加载] 成功，共', this.categoryAttributes.length, '项')
           const newFilled = {}
           for (const attr of this.categoryAttributes) {
@@ -1641,19 +2202,21 @@ export default {
               : this._attrDefaultValue(attr.name)
           }
           this.attrFilled = newFilled
-          // 类目属性加载完成后，若是 openReview 流程则恢复草稿
-          if (this._restoreAfterLoad) {
-            this._restoreAfterLoad = false
-            this.restoreDraft()
-          }
+        } else {
+          this.categoryAttributes = []
+          this.attrLoadError = res.data.error || '属性加载失败'
         }
       } catch (e) {
         console.error('[属性加载] 失败:', e)
         this.categoryAttributes = []
+        this.attrLoadError = '网络错误：' + (e.response?.data?.error || e.message || '无法连接后端')
+      } finally {
+        // 类目属性加载完成后，若是 openReview 流程则恢复草稿
         if (this._restoreAfterLoad) {
           this._restoreAfterLoad = false
           this.restoreDraft()
         }
+        this._restoring = false
       }
     },
     // 属性智能默认值（按俄语属性名返回 Ozon 接受的俄语值）
@@ -1696,6 +2259,158 @@ export default {
         current.push(value) // 选中
       }
       this.attrFilled[attrId] = current.join(', ')
+    },
+    colorDotColor(ruColor) {
+      const map = {
+        'Желтый': '#facc15', 'Коричневый': '#a87132', 'Черный': '#1f2937',
+        'Красный': '#ef4444', 'Синий': '#005bff', 'Белый': '#f3f4f6',
+        'Зеленый': '#22c55e', 'Оранжевый': '#f97316', 'Серый': '#9ca3af',
+        'Разноцветный': 'linear-gradient(135deg,#ef4444,#005bff,#22c55e,#facc15)'
+      }
+      return map[ruColor] || '#d1d5db'
+    },
+
+    // === 中文友好属性控件方法 ===
+    onMaterialInput(attrId, value) {
+      // 用户输入中文时，尝试模糊匹配到俄语值
+      if (!value) return
+      const lowered = value.toLowerCase()
+      for (const [cn, ru] of Object.entries(this.cn2ruMaterial)) {
+        if (lowered.includes(cn.toLowerCase())) {
+          this.attrFilled[attrId] = ru
+          return
+        }
+      }
+    },
+    async detectMaterialFromImages(attr) {
+      if (!this.reviewProduct || !this.reviewProduct.images || !this.reviewProduct.images.length) {
+        this.showToast('没有可用图片，无法识别材质', 'warning'); return
+      }
+      const realImages = (this.reviewProduct.images || []).filter(img => img && (img.url || img.src) && !img.is_ai)
+      const imagesToUse = realImages.length ? realImages : this.reviewProduct.images
+      const payloadImages = imagesToUse.slice(0, 3).map(img => ({ url: img.url || img.src }))
+      this.materialRecognizing = { ...this.materialRecognizing, [attr.id]: true }
+      try {
+        const res = await axios.post('/api/images/analyze', {
+          images: payloadImages,
+          seed_keywords: 'Identify the main material of the product in the image. Reply with ONLY the Russian material name commonly used on Ozon marketplace (e.g. Кожа, Кевлар, Хлопок, Нитрил, Полиэстер). One word or short phrase.',
+          interface: 'default'
+        }, { timeout: 60000 })
+        if (res.data.success) {
+          const text = (res.data.features || []).join(' ') + ' ' + (res.data.description || '')
+          const candidates = ['Кожа', 'Кевлар', 'Хлопок', 'Нитрил', 'Латекс', 'Полиэстер', 'Нейлон', 'Спандекс', 'Силикон', 'Полиуретан', 'Брезент', 'Текстиль']
+          const found = candidates.find(c => text.toLowerCase().includes(c.toLowerCase()))
+          if (found) {
+            this.attrFilled[attr.id] = found
+            this.showToast(`识别到材质：${found}（${this.ru2cnMaterial[found] || found}）`, 'success')
+          } else {
+            // 回退：把结果直接填进去（用户可自行编辑）
+            const raw = text.trim().split(/[\n,;.]/)[0].trim() || 'Кожа'
+            this.attrFilled[attr.id] = raw
+            this.showToast('已填入识别结果，请核对俄语值', 'info')
+          }
+        } else {
+          this.showToast('材质识别失败：' + (res.data.error || '未知错误'), 'error')
+        }
+      } catch (e) {
+        this.showToast('材质识别请求失败：' + (e.message || '网络错误'), 'error')
+      } finally {
+        this.materialRecognizing = { ...this.materialRecognizing, [attr.id]: false }
+      }
+    },
+    async detectAttributesFromImages(silent = false) {
+      if (!this.reviewProduct || !this.reviewProduct.images || !this.reviewProduct.images.length) {
+        this.showToast('没有可用图片，无法识别属性', 'warning'); return
+      }
+      const realImages = (this.reviewProduct.images || []).filter(img => img && (img.url || img.src) && !img.is_ai)
+      const imagesToUse = realImages.length ? realImages : this.reviewProduct.images
+      const payloadImages = imagesToUse.slice(0, 3).map(img => ({ url: img.url || img.src }))
+      this.attributeRecognizing = true
+      try {
+        const res = await axios.post('/api/images/analyze', {
+          images: payloadImages,
+          seed_keywords: 'Analyze the product in the images. Return ONLY a JSON object with exactly these keys: "material" (main material in Russian, e.g. Кожа, Кевлар, Хлопок), "type" (product type in Russian, e.g. Сварочные, Рабочие защитные), "color" (dominant color in Russian, e.g. Желтый, Коричневый, Черный). No extra text.',
+          interface: 'default'
+        }, { timeout: 60000 })
+        if (res.data.success) {
+          const text = (res.data.description || '') + ' ' + (res.data.features || []).join(' ')
+          let parsed = {}
+          try {
+            const jsonMatch = text.match(/\{[\s\S]*\}/)
+            if (jsonMatch) parsed = JSON.parse(jsonMatch[0])
+          } catch (e) { /* ignore parse error */ }
+          let filled = []
+          // 填充材质
+          const material = parsed.material
+          if (material) {
+            const materialAttr = this.categoryAttributes.find(a => a.name === 'Материал')
+            if (materialAttr && (!this.attrFilled[materialAttr.id] || String(this.attrFilled[materialAttr.id]).trim() === '')) {
+              const normalized = this.materialOptions.find(o => o.value.toLowerCase() === material.toLowerCase())?.value || material
+              this.attrFilled[materialAttr.id] = normalized
+              this.aiFilledAttrs = { ...this.aiFilledAttrs, [materialAttr.id]: true }
+              filled.push(`材质：${this.ru2cnMaterial[normalized] || normalized}`)
+            }
+          }
+          // 填充类型
+          const type = parsed.type
+          if (type) {
+            const typeAttr = this.categoryAttributes.find(a => a.name === 'Тип')
+            if (typeAttr && (!this.attrFilled[typeAttr.id] || String(this.attrFilled[typeAttr.id]).trim() === '')) {
+              const options = this.getAttrOptions(typeAttr)
+              const matched = options.find(o => o.value.toLowerCase() === type.toLowerCase()) ||
+                              options.find(o => o.value.toLowerCase().includes(type.toLowerCase())) ||
+                              options[0]
+              this.attrFilled[typeAttr.id] = matched ? matched.value : type
+              this.aiFilledAttrs = { ...this.aiFilledAttrs, [typeAttr.id]: true }
+              filled.push(`类型：${matched ? (matched.cn || matched.label || matched.value) : type}`)
+            }
+          }
+          // 填充颜色
+          const color = parsed.color
+          if (color) {
+            const colorAttrs = this.categoryAttributes.filter(a => ['Цвет','Цвет товара','Название цвета'].includes(a.name))
+            for (const colorAttr of colorAttrs) {
+              if (!this.attrFilled[colorAttr.id] || String(this.attrFilled[colorAttr.id]).trim() === '') {
+                const options = this.getAttrOptions(colorAttr)
+                const matched = options.find(o => o.value.toLowerCase() === color.toLowerCase()) ||
+                                options.find(o => o.value.toLowerCase().includes(color.toLowerCase())) ||
+                                this.colorOptions.find(o => o.value.toLowerCase() === color.toLowerCase())
+                const val = matched ? matched.value : color
+                this.attrFilled[colorAttr.id] = val
+                this.aiFilledAttrs = { ...this.aiFilledAttrs, [colorAttr.id]: true }
+                filled.push(`颜色：${matched ? (matched.cn || matched.label || matched.value) : color}`)
+              }
+            }
+          }
+          if (filled.length) {
+            if (!silent) this.showToast('已从图片识别并填入：' + filled.join('，'), 'success')
+          } else {
+            if (!silent) this.showToast('图片分析完成，但未识别出可填入的属性（可能已填写或该属性不存在）', 'info')
+          }
+        } else {
+          this.showToast('图片属性识别失败：' + (res.data.error || '未知错误'), 'error')
+        }
+      } catch (e) {
+        this.showToast('图片属性识别请求失败：' + (e.message || '网络错误'), 'error')
+      } finally {
+        this.attributeRecognizing = false
+      }
+    },
+    onSizeInput(attrId, value) {
+      // 用户输入中国码时，自动提示对应的国际码/俄码（只提示，不覆盖用户输入）
+      if (!value) return
+    },
+    pickSize(size) {
+      // 从尺码表点击填入：找到当前商品所有的「Размер」属性并填入
+      if (!this.categoryAttributes) return
+      const sizeAttr = this.categoryAttributes.find(a => a.name === 'Размер')
+      if (sizeAttr) {
+        this.attrFilled[sizeAttr.id] = size
+        this.sizeChartVisible = false
+        this.showToast(`已填入尺码：${size}`, 'success')
+      } else {
+        this.showToast('当前类目没有尺码属性', 'warning')
+      }
     },
 
     // 智能填入属性默认值（根据产品标题/类目自动匹配，优先选下拉选项）
@@ -1773,29 +2488,63 @@ export default {
         this.showToast('没有可自动填充的属性（可能已全部填写）', 'info')
       }
     },
+    async showPricingDetail() {
+      if (!this.profitSummary) {
+        await this.calcProfitSummary()
+      }
+      if (this.profitSummary) {
+        this.pricingDetailVisible = true
+      } else {
+        this.showToast('暂无价明细，请先填写 1688 进价和预估重量', 'info')
+      }
+    },
     async calcProfitSummary() {
       try {
-        const res = await axios.post('/api/sourcing/calc-profit', {
-          keyword: this.reviewProduct.title_cn || this.reviewProduct.category || '',
-          price_cny: this.reviewProduct.price_cny,
-          title: this.reviewProduct.title_cn || '',
-          weight_g: (this.reviewProduct.weight_kg || 0.1) * 1000,
+        const priceCny = Number(this.reviewProduct.price_cny) || 0
+        const weightG = Number(this.reviewProduct.weight_g) || 0
+        if (priceCny <= 0 || weightG <= 0) return
+        const res = await axios.post('/api/sourcing/calc-sku-profits', {
+          items: [{ price_cny: priceCny, weight_g: weightG }]
         })
-        if (res.data.success) {
+        if (res.data.success && res.data.results && res.data.results.length > 0) {
+          const r = res.data.results[0]
+          const params = r.params || {}
+          const sellingPrice = Number(r.selling_price_rub) || 0
           this.profitSummary = {
-            selling_price: res.data.pricing.selling_price_rub,
-            total_cost: res.data.cost_breakdown.total_cost_rub,
-            first_mile: res.data.logistics.first_mile_rub,
-            last_mile: res.data.logistics.last_mile_rub,
-            commission: res.data.cost_breakdown.commission_rub,
-            margin_pct: res.data.pricing.actual_margin_pct,
+            // 核心
+            selling_price: sellingPrice,
+            margin_pct: r.actual_margin_pct,
+            // 输入
+            price_cny: r.purchase_price_cny,
+            weight_g: r.weight_g,
+            // v2 成本明细
+            per_item_commission_cny: r.per_item_commission_cny,
+            base_freight_cny: r.base_freight_cny,
+            weight_freight_cny: r.weight_freight_cny,
+            cost_price_cny: r.cost_price_cny,
+            // v2 扣项费用(元)
+            commission_cny: r.commission_cny,
+            return_loss_cny: r.return_loss_cny,
+            coupon_cny: r.coupon_cny,
+            ad_cny: r.ad_cny,
+            // v2 输出
+            selling_price_cny: r.selling_price_cny,
+            profit_cny: r.profit_cny,
+            profit_rub: r.profit_rub,
+            total_deduction_pct: r.total_deduction_pct,
+            // v2 参数快照
+            params: params,
+          }
+          // 自动把计算出的售价回填到 Ozon 售价（若用户尚未手动填写）
+          if (sellingPrice > 0 && !(this.reviewProduct.price_rub && Number(this.reviewProduct.price_rub) > 0)) {
+            this.reviewProduct.price_rub = sellingPrice
           }
         }
       } catch (e) { /* ignore */ }
     },
 
     // ===== AI 标题生成（核心新增） =====
-    async generateTitle() {
+    async generateTitle(silent = false) {
       if (!this.reviewProduct) return
       this.generatingTitle = true
       try {
@@ -1807,18 +2556,105 @@ export default {
           this.titleTags = res.data.tags || []
           this.titleTips = res.data.tips || ''
           this.titleMethod = res.data.method || 'ai'
+          // 自动把搜索标签回填到关键词（不覆盖已填内容）
+          const tags = this.titleTags.map(t => t.value).filter(Boolean)
+          if (tags.length) {
+            const existing = (this.reviewProduct.keywords || '').split(',').map(k => k.trim()).filter(Boolean)
+            const merged = [...new Set([...existing, ...tags])]
+            this.reviewProduct.keywords = merged.join(', ')
+          }
+          // silent 模式（开页自动生成 / 一键智能填充）自动套用最优标题，否则只生成不套用会导致无法上架
+          if (silent && this.titleVariants.length && !this.reviewProduct.title_ru) {
+            this.reviewProduct.title_ru = this.titleVariants[0]
+          }
           if (this.titleVariants.length === 0 && this.titleTags.length === 0) {
-            this.showToast('生成失败，请重试', 'error')
-          } else {
-            this.showToast(`已生成 ${this.titleVariants.length} 个标题 + ${this.titleTags.length} 个标签`, 'success')
+            if (!silent) this.showToast('生成失败，请重试', 'error')
+          } else if (!silent) {
+            this.showToast(`已生成 ${this.titleVariants.length} 个标题 + ${this.titleTags.length} 个关键词`, 'success')
           }
         } else {
-          this.showToast('生成失败: ' + (res.data.error || '未知错误'), 'error')
+          if (!silent) this.showToast('生成失败: ' + (res.data.error || '未知错误'), 'error')
         }
       } catch (e) {
-        this.showToast('生成失败: ' + (e.response?.data?.detail || e.message), 'error')
+        if (!silent) this.showToast('生成失败: ' + (e.response?.data?.detail || e.message), 'error')
       }
       this.generatingTitle = false
+    },
+    // 基于商品 AI 生成俄语描述（复用多语言营销文案接口，取 desc_ru）
+    async generateDescription(silent = false) {
+      if (!this.reviewProduct) return
+      this.generatingDesc = true
+      try {
+        const res = await axios.post('/api/ai-workbench/copywriting', {
+          product_id: this.reviewProduct.id,
+        })
+        if (res.data.success && (res.data.desc_ru || res.data.description_ru)) {
+          this.reviewProduct.description_ru = (res.data.desc_ru || res.data.description_ru).trim()
+          if (!silent) this.showToast('已生成俄语描述', 'success')
+        } else if (res.data.success) {
+          if (!silent) this.showToast('未返回描述，请重试', 'info')
+        } else {
+          if (!silent) this.showToast('生成失败: ' + (res.data.error || '未知错误'), 'error')
+        }
+      } catch (e) {
+        if (!silent) this.showToast('生成失败: ' + (e.response?.data?.detail || e.message), 'error')
+      }
+      this.generatingDesc = false
+    },
+    // 一键智能填充：串联标题 / 描述 / 补图 / 识图 / 算价 / 关键词
+    async smartFillAll() {
+      if (!this.reviewProduct) return
+      this.smartFilling = true
+      const done = []
+      try {
+        if (!this.reviewProduct.title_ru || this.titleTags.length === 0) {
+          await this.generateTitle(true); done.push('标题')
+        }
+        if (!this.reviewProduct.description_ru) {
+          await this.generateDescription(true); done.push('描述')
+        }
+        // 无图且开启自动补图 → 先 AI 补图（凑齐图片必填项，否则无法上架）
+        if (this.autoFillImages && (!this.reviewProduct.images || !this.reviewProduct.images.length)) {
+          await this.generateListingImages(); done.push('补图')
+        }
+        // 有图则自动识别颜色/材质/类型（覆盖补图后的最新图）
+        if (this.autoRecognize && (this.reviewProduct.images || []).length) {
+          await this.detectAttributesFromImages(true); done.push('识图')
+        }
+        if (!this.reviewProduct.price_rub && this.reviewProduct.price_cny && this.reviewProduct.weight_g) {
+          await this.calcProfitSummary(); done.push('算价')
+        }
+        // 填充完成后自动跳到第一个未完成的模块，省去手动切 Tab
+        this.activeTab = this.firstIncompleteTab()
+        this.showToast('智能填充完成（' + (done.join('、') || '无需补全') + '），请核对后上架', 'success')
+      } catch (e) {
+        this.showToast('智能填充中断：' + (e.message || '未知错误'), 'error')
+      } finally {
+        this.smartFilling = false
+      }
+    },
+    // ===== 步骤导航：上一步 / 下一步 / 跳到未完成 =====
+    nextTab() {
+      const i = this.tabs.findIndex(t => t.id === this.activeTab)
+      const n = this.tabs[(i + 1) % this.tabs.length]
+      this.activeTab = n.id
+    },
+    prevTab() {
+      const i = this.tabs.findIndex(t => t.id === this.activeTab)
+      const n = this.tabs[(i - 1 + this.tabs.length) % this.tabs.length]
+      this.activeTab = n.id
+    },
+    // 第一个还有问题的模块（用于自动跳转）
+    firstIncompleteTab() {
+      for (const t of this.tabs) {
+        if (this.tabIssues[t.id]) return t.id
+      }
+      return 'compliance'
+    },
+    jumpToTab(id) { this.activeTab = id },
+    jumpToFirstIssue() {
+      const id = this.firstIncompleteTab()
+      if (id) this.activeTab = id
     },
     applyTitle(title) {
       this.reviewProduct.title_ru = title
@@ -1859,6 +2695,13 @@ export default {
     },
     closeGalleryPreview() {
       this.galleryPreview = null
+    },
+    _onEsc(e) {
+      if (e.key !== 'Escape') return
+      // 优先关子弹窗，再关审核弹窗
+      if (this.pricingDetailVisible) { this.pricingDetailVisible = false; return }
+      if (this.galleryPreview) { this.closeGalleryPreview(); return }
+      if (this.reviewProduct) this.closeReview()
     },
     closeReview() {
       // 退出即保存草稿（刚成功上架的商品除外，避免把已上架内容再存回草稿）
@@ -1939,6 +2782,48 @@ export default {
       this.loadCategoryAttributes(this.reviewProduct.ozon_category_id)
         .finally(() => { this._restoring = false })
     },
+    syncWeightFromKg() {
+      const kg = parseFloat(this.reviewProduct.weight_kg)
+      this.reviewProduct.weight_g = (isNaN(kg) || kg <= 0) ? null : Math.round(kg * 1000)
+      this.calcProfitSummary()
+    },
+    syncWeightFromG() {
+      const g = parseFloat(this.reviewProduct.weight_g)
+      this.reviewProduct.weight_kg = (isNaN(g) || g <= 0) ? null : parseFloat((g / 1000).toFixed(3))
+      this.calcProfitSummary()
+      this.rememberPriceInputs()
+    },
+    // 记忆上次进价 / 克重，下次开新商品自动带出，省去重复输入
+    rememberPriceInputs() {
+      if (!this.reviewProduct) return
+      try {
+        const cny = Number(this.reviewProduct.price_cny) || 0
+        const g = Number(this.reviewProduct.weight_g) || 0
+        if (cny > 0 || g > 0) {
+          localStorage.setItem('ozon_last_price_inputs', JSON.stringify({ price_cny: cny, weight_g: g }))
+        }
+      } catch (e) {}
+    },
+    lastPriceInputs() {
+      try {
+        const raw = localStorage.getItem('ozon_last_price_inputs')
+        return raw ? JSON.parse(raw) : null
+      } catch (e) { return null }
+    },
+    // 沿用上次进价 / 克重（按钮 + 开页空值自动带出）
+    applyLastPriceInputs() {
+      const m = this.lastPriceInputs()
+      if (!m) { this.showToast('没有可沿用的记录', 'info'); return }
+      if (!this.reviewProduct.price_cny) this.reviewProduct.price_cny = m.price_cny
+      if (!this.reviewProduct.weight_g) this.reviewProduct.weight_g = m.weight_g
+      this.syncWeightFromG()
+      this.calcProfitSummary()
+      this.showToast('已沿用上次进价/克重', 'success')
+    },
+    onPriceCnyChange() {
+      this.calcProfitSummary()
+      this.rememberPriceInputs()
+    },
     saveDraftNow() {
       this.saveDraft()
       this.showToast('草稿已保存，可随时退出再回来继续', 'success')
@@ -1996,6 +2881,7 @@ export default {
         const payload = {
           title_ru: this.reviewProduct.title_ru,
           description_ru: this.reviewProduct.description_ru,
+          price_cny: this.reviewProduct.price_cny,
           price_rub: this.reviewProduct.price_rub,
           profit_margin: this.reviewProduct.profit_margin,
           keywords: this.reviewProduct.keywords,
@@ -2045,6 +2931,41 @@ export default {
 
 <style scoped>
 /* ============================================================
+   设计令牌（统一配色 / 间距 / 圆角 / 阴影）
+   ============================================================ */
+:root {
+  --ozon: #005bff;
+  --ozon-600: #0046cc;
+  --ozon-50: #eef4ff;
+  --ozon-100: #dbe7ff;
+  --ai: #6d4aff;
+  --ai-600: #5a35e0;
+  --ai-50: #f3effe;
+  --success: #16a34a;
+  --success-50: #ecfdf3;
+  --warn: #d97706;
+  --warn-50: #fff7ed;
+  --danger: #dc2626;
+  --danger-50: #fef2f2;
+  --bg: #f4f6fb;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --border: #e7ebf0;
+  --border-strong: #d6dce4;
+  --text: #0f1729;
+  --text-2: #5b6573;
+  --text-3: #97a1b0;
+  --r-sm: 6px;
+  --r: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --shadow-sm: 0 1px 2px rgba(16,24,40,0.06);
+  --shadow: 0 4px 14px rgba(16,24,40,0.08);
+  --shadow-lg: 0 18px 50px rgba(16,24,40,0.16);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+/* ============================================================
    页面基础
    ============================================================ */
 .listing-page { padding: 0; }
@@ -2071,7 +2992,7 @@ export default {
 .ozon-api-status.missing .status-dot { background: #ffc107; }
 .status-text { flex: 1; }
 .status-text strong { color: #ffc107; }
-.ozon-link { color: #0284c7; text-decoration: underline; margin-left: 6px; font-size: 12px; }
+.ozon-link { color: #005bff; text-decoration: underline; margin-left: 6px; font-size: 12px; }
 .btn-status-refresh {
   padding: 4px 12px; border: 1px solid rgba(0, 0, 0, 0.05);
   background: transparent; color: #374151; border-radius: 6px;
@@ -2094,7 +3015,7 @@ export default {
 .mode-badge.mock { background: rgba(255, 193, 7, 0.15); color: #ffc107; }
 .btn-primary {
   padding: 10px 20px;
-  background: linear-gradient(135deg, #4fc3f7, #29b6f6);
+  background: linear-gradient(135deg, #005bff, #005bff);
   border: none; border-radius: 10px;
   color: #9ca3af; font-size: 13px; font-weight: 600;
   cursor: pointer; transition: opacity 0.2s;
@@ -2119,7 +3040,7 @@ export default {
   font-size: 12px;
 }
 .record-item:last-child { border-bottom: none; }
-.record-sku { color: #0284c7; font-family: monospace; }
+.record-sku { color: #005bff; font-family: monospace; }
 .record-status { color: #4caf50; }
 .record-status.failed { color: #ef5350; }
 .record-time { color: #6b7280; margin-left: auto; }
@@ -2158,13 +3079,13 @@ export default {
 
 .status-badge { padding: 3px 10px; border-radius: 6px; font-size: 11px; font-weight: 600; }
 .status-badge.draft { background: #ffffff; color: #374151; }
-.status-badge.optimized { background: rgba(59, 130, 246, 0.15); color: #0284c7; }
+.status-badge.optimized { background: rgba(0, 91, 255, 0.15); color: #005bff; }
 .status-badge.listed { background: rgba(76,175,80,0.15); color: #4caf50; }
 .action-btns { display: flex; gap: 6px; }
 .btn-sm { padding: 6px 14px; border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer; border: none; transition: all 0.2s; }
-.btn-outline { background: #fff; color: #3b82f6; border: 1.5px solid #3b82f6; }
+.btn-outline { background: #fff; color: #005bff; border: 1.5px solid #005bff; }
 .btn-outline:hover { background: #eff6ff; }
-.btn-primary-sm { background: linear-gradient(135deg, #4fc3f7, #29b6f6); color: #9ca3af; }
+.btn-primary-sm { background: linear-gradient(135deg, #005bff, #005bff); color: #9ca3af; }
 .btn-primary-sm:hover { opacity: 0.9; }
 .btn-primary-sm:disabled { opacity: 0.5; }
 .listed-label { color: #4caf50; font-size: 12px; font-weight: 600; }
@@ -2200,15 +3121,50 @@ export default {
 .review-modal {
   background: #f4f6f8; border: 1px solid #e5e7eb; border-radius: 16px;
   display: flex; flex-direction: column;
-  box-shadow: 0 20px 60px rgba(0,0,0,0.5), 0 0 0 1px rgba(59, 130, 246, 0.05);
+  box-shadow: 0 20px 60px rgba(0,0,0,0.5), 0 0 0 1px rgba(0, 91, 255, 0.05);
   width: 1400px; max-width: 99vw; height: 94vh; max-height: 94vh;
 }
+
+/* 计价明细弹窗 */
+.pricing-detail-mask {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 200; animation: fadeIn 0.2s;
+  padding: 16px;
+}
+.pricing-detail-modal {
+  background: #fff; border-radius: 12px;
+  width: 520px; max-width: 90vw;
+  max-height: 80vh; overflow-y: auto;
+  box-shadow: 0 20px 50px rgba(0,0,0,0.3);
+}
+.pricing-detail-header {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 16px 20px; border-bottom: 1px solid #e5e7eb;
+}
+.pricing-detail-header h4 { margin: 0; font-size: 16px; color: #1f2937; }
+.pricing-detail-body { padding: 20px; }
+.pricing-formula {
+  background: #eff6ff; color: #0369a1;
+  padding: 10px 12px; border-radius: 8px;
+  font-size: 13px; margin: 0 0 16px;
+}
+.pricing-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.pricing-table td { padding: 9px 8px; border-bottom: 1px solid #f3f4f6; }
+.pricing-table td:first-child { color: #6b7280; width: 45%; }
+.pricing-table td:last-child { color: #1f2937; font-weight: 600; text-align: right; }
+.pricing-table tr.pricing-total td { color: #005bff; font-weight: 700; background: #f8fafc; }
+.pricing-table tr.section td {
+  background: #f3f4f6; color: #374151; font-weight: 600;
+  padding: 8px; font-size: 12px; text-align: left;
+}
+.pricing-detail-header .btn-close { width: 32px; height: 32px; padding: 0; border-radius: 50%; }
 
 /* 顶部状态栏 */
 .review-topbar {
   display: flex; justify-content: space-between; align-items: center;
   padding: 14px 22px; border-bottom: 1px solid #e5e7eb;
-  background: linear-gradient(180deg, rgba(59, 130, 246, 0.04), transparent);
+  background: linear-gradient(180deg, rgba(0, 91, 255, 0.04), transparent);
 }
 .topbar-left { display: flex; align-items: center; gap: 14px; }
 .topbar-info { display: flex; flex-direction: column; gap: 2px; }
@@ -2218,6 +3174,8 @@ export default {
 .topbar-sub .dim { color: #374151; }
 .topbar-right { display: flex; align-items: center; gap: 16px; }
 .topbar-meta { font-size: 12px; color: #374151; }
+.topbar-meta.clickable { cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.topbar-meta.clickable:hover { background: #eff6ff; color: #005bff; }
 .text-ok { color: #4caf50; font-weight: 600; }
 .text-bad { color: #ef5350; font-weight: 600; }
 .btn-close {
@@ -2279,14 +3237,14 @@ export default {
   position: relative;
 }
 .side-tab:hover {
-  background: rgba(59, 130, 246, 0.06);
+  background: rgba(0, 91, 255, 0.06);
   color: #374151;
 }
 .side-tab.active {
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.15), rgba(59, 130, 246, 0.05));
-  border-color: rgba(59, 130, 246, 0.3);
-  color: #0284c7;
-  box-shadow: 0 0 12px rgba(59, 130, 246, 0.08);
+  background: linear-gradient(135deg, rgba(0, 91, 255, 0.15), rgba(0, 91, 255, 0.05));
+  border-color: rgba(0, 91, 255, 0.3);
+  color: #005bff;
+  box-shadow: 0 0 12px rgba(0, 91, 255, 0.08);
 }
 .side-tab-label { flex: 1; font-weight: 500; }
 .side-tab-warn {
@@ -2317,11 +3275,11 @@ export default {
 .field-block { margin-bottom: 16px; }
 .field-block.highlight {
   padding: 16px;
-  background: linear-gradient(135deg, rgba(59, 130, 246, 0.04), rgba(59, 130, 246, 0.01));
-  border: 1px solid rgba(59, 130, 246, 0.15);
+  background: linear-gradient(135deg, rgba(0, 91, 255, 0.04), rgba(0, 91, 255, 0.01));
+  border: 1px solid rgba(0, 91, 255, 0.15);
   border-radius: 10px;
 }
-.field-block.highlight .field-label { color: #0284c7; }
+.field-block.highlight .field-label { color: #005bff; }
 .field-label-row {
   display: flex; justify-content: space-between; align-items: center;
   margin-bottom: 6px;
@@ -2363,8 +3321,8 @@ export default {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .map-input:focus, .map-textarea:focus {
-  border-color: #4fc3f7;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.08);
+  border-color: #005bff;
+  box-shadow: 0 0 0 3px rgba(0, 91, 255, 0.08);
 }
 .map-textarea { resize: vertical; line-height: 1.5; }
 .map-select {
@@ -2373,7 +3331,7 @@ export default {
   color: #1f2937; padding: 8px 12px; border-radius: 8px;
   font-size: 13px; outline: none; cursor: pointer;
 }
-.map-select:focus { border-color: #4fc3f7; }
+.map-select:focus { border-color: #005bff; }
 
 /* 标题输入 + AI 按钮行 */
 .title-row {
@@ -2397,6 +3355,26 @@ export default {
   box-shadow: 0 4px 14px rgba(124,77,255,0.35);
 }
 .btn-ai-generate:disabled { opacity: 0.6; cursor:not-allowed; }
+.btn-ai-generate.mini {
+  flex: none; padding: 4px 10px; font-size: 12px; font-weight: 500;
+  border-radius: 6px; box-shadow: none;
+}
+/* 智能填充条 */
+.smart-fill-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; margin-bottom: 16px;
+  background: linear-gradient(135deg, rgba(124,77,255,0.06), rgba(83,109,254,0.06));
+  border: 1px solid rgba(124,77,255,0.18); border-radius: 10px;
+}
+.smart-fill-btn {
+  flex: none; padding: 8px 16px; font-size: 13px;
+  background: linear-gradient(135deg, #7c4dff, #536dfe);
+  border: none; color: white; border-radius: 8px; font-weight: 600; cursor: pointer;
+  box-shadow: 0 2px 8px rgba(124,77,255,0.25);
+  transition: all 0.2s;
+}
+.smart-fill-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 4px 14px rgba(124,77,255,0.35); }
+.smart-fill-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 .ai-panel-hint {
   margin: 0; padding: 8px 10px;
   background: rgba(124,77,255,0.06);
@@ -2410,18 +3388,18 @@ export default {
 .variants-drawer {
   margin-top: 14px;
   background: #ffffff;
-  border: 1px solid rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(0, 91, 255, 0.2);
   border-radius: 10px;
   overflow: hidden;
 }
 .drawer-header {
   display: flex; justify-content: space-between; align-items: center;
   padding: 10px 14px;
-  background: rgba(59, 130, 246, 0.06);
-  border-bottom: 1px solid rgba(59, 130, 246, 0.15);
+  background: rgba(0, 91, 255, 0.06);
+  border-bottom: 1px solid rgba(0, 91, 255, 0.15);
   font-size: 12px;
 }
-.drawer-title { color: #0284c7; font-weight: 600; }
+.drawer-title { color: #005bff; font-weight: 600; }
 .drawer-meta { color: #374151; }
 .drawer-close {
   background: transparent; border: 1px solid #e5e7eb;
@@ -2449,7 +3427,7 @@ export default {
   transition: all 0.15s;
   cursor: pointer;
 }
-.variant-card:hover { border-color: rgba(59, 130, 246, 0.3); background: #ffffff; }
+.variant-card:hover { border-color: rgba(0, 91, 255, 0.3); background: #ffffff; }
 .variant-card.selected { border-color: #4caf50; background: rgba(76,175,80,0.04); }
 .variant-header {
   display: flex; align-items: center; gap: 8px;
@@ -2466,12 +3444,12 @@ export default {
 .variant-len.ok { color: #4caf50; }
 .variant-apply {
   margin-left: auto;
-  background: transparent; border: 1px solid #4fc3f7;
-  color: #0284c7;
+  background: transparent; border: 1px solid #005bff;
+  color: #005bff;
   padding: 3px 12px; border-radius: 5px;
   font-size: 11px; cursor: pointer; font-weight: 600;
 }
-.variant-apply:hover { background: #4fc3f7; color: #9ca3af; }
+.variant-apply:hover { background: #005bff; color: #9ca3af; }
 .variant-title {
   font-size: 13px; color: #1f2937; line-height: 1.5;
   margin-bottom: 8px;
@@ -2479,7 +3457,7 @@ export default {
 }
 .variant-tags { display: flex; gap: 4px; flex-wrap: wrap; }
 .hl-tag {
-  background: rgba(59, 130, 246, 0.08); color: #0284c7;
+  background: rgba(0, 91, 255, 0.08); color: #005bff;
   padding: 1px 6px; border-radius: 3px;
   font-size: 10px;
 }
@@ -2542,8 +3520,8 @@ export default {
   background: rgba(0, 0, 0, 0.05);
 }
 .tag-chip.tag-category {
-  background: rgba(59, 130, 246, 0.12); color: #0284c7;
-  border: 1px solid rgba(59, 130, 246, 0.2);
+  background: rgba(0, 91, 255, 0.12); color: #005bff;
+  border: 1px solid rgba(0, 91, 255, 0.2);
 }
 .tag-chip.tag-attribute {
   background: rgba(76,175,80,0.12); color: #81c784;
@@ -2573,7 +3551,7 @@ export default {
 .legend-dot {
   width: 8px; height: 8px; border-radius: 50%;
 }
-.legend-dot.tag-category { background: #4fc3f7; }
+.legend-dot.tag-category { background: #005bff; }
 .legend-dot.tag-attribute { background: #81c784; }
 .legend-dot.tag-scenario { background: #ffd54f; }
 .legend-dot.tag-synonym { background: #ffb74d; }
@@ -2582,12 +3560,12 @@ export default {
 /* 匹配信息 */
 .match-info {
   margin-top: 8px; padding: 8px 12px;
-  background: rgba(59, 130, 246, 0.06); border: 1px solid rgba(59, 130, 246, 0.15);
+  background: rgba(0, 91, 255, 0.06); border: 1px solid rgba(0, 91, 255, 0.15);
   border-radius: 6px; font-size: 11px;
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
 }
 .match-label { color: #374151; }
-.match-val { color: #0284c7; font-weight: 600; }
+.match-val { color: #005bff; font-weight: 600; }
 .match-conf { padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; }
 .match-conf.high { background: rgba(76,175,80,0.2); color: #4caf50; }
 .match-conf.medium { background: rgba(255,193,7,0.2); color: #ffc107; }
@@ -2596,7 +3574,7 @@ export default {
   color: #ff9800; font-weight: 600;
   background: rgba(255,152,0,0.1); padding: 1px 6px; border-radius: 4px;
 }
-.info-link { color: #0284c7; font-size: 12px; text-decoration: none; margin-left: 6px; }
+.info-link { color: #005bff; font-size: 12px; text-decoration: none; margin-left: 6px; }
 .info-link:hover { text-decoration: underline; }
 .hint-text { font-size: 11px; color: #374151; margin-top: 4px; line-height: 1.5; }
 
@@ -2616,7 +3594,7 @@ export default {
 /* ========== 新版：分组属性卡片 UI ========== */
 .attr-count-badge {
   display: inline-block; padding: 2px 8px; border-radius: 10px;
-  background: rgba(59,130,246,0.1); color: #3b82f6;
+  background: rgba(0,91,255),0.1); color: #005bff;
   font-size: 11px; font-weight: 600; margin-left: 6px;
 }
 
@@ -2650,45 +3628,82 @@ export default {
   background: #e5e7eb; color: #6b7280; font-weight: 500;
 }
 .toggle-arrow {
-  font-size: 11px; color: #3b82f6; font-weight: 600; white-space: nowrap;
+  font-size: 11px; color: #005bff; font-weight: 600; white-space: nowrap;
 }
 
 /* 组内容区 */
 .attr-group-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
 
 /* 现代化属性行 */
-.attr-row-modern {
-  display: grid; grid-template-columns: 180px 1fr; gap: 12px;
-  align-items: center; padding: 8px 0;
-  border-bottom: 1px dashed #f0f0f0;
+/* ===== 属性区：卡片网格 ===== */
+.attr-group-body {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 12px;
 }
-.attr-row-modern:last-child { border-bottom: none; }
+@media (max-width: 960px) { .attr-group-body { grid-template-columns: 1fr; } }
 
-/* 左侧标签列 */
-.attr-label-col { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.attr-cn-name { font-size: 13px; font-weight: 600; color: #1f2937; }
-.attr-ru-name {
-  font-size: 10px; color: #d1d5db; font-style: italic;
-  max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.attr-card {
+  background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
+  padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px;
+  position: relative; transition: border-color .15s, box-shadow .15s;
 }
-.req-dot {
-  font-size: 9px; padding: 1px 5px; border-radius: 3px;
-  background: rgba(239,68,68,0.1); color: #ef4444; font-weight: 700;
+.attr-card.required { border-top: 3px solid #f59e0b; }
+.attr-card.missing { border-color: #ef4444; box-shadow: 0 0 0 2px rgba(239,68,68,0.12); }
+.attr-card.ai-filled { border-color: #60a5fa; }
+.attr-card-head { display: flex; align-items: center; gap: 6px; }
+.attr-card-cn { font-size: 13px; font-weight: 600; color: #1f2937; }
+.attr-card-ru {
+  font-size: 10px; color: #c4cdd5; font-style: italic; line-height: 1.2;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.type-tag {
-  font-size: 9px; padding: 1px 5px; border-radius: 3px;
-  background: #f3f4f6; color: #9ca3af; font-weight: 500;
+.attr-card-ru:hover { color: #6b7280; white-space: normal; }
+.attr-card-body { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.req-badge {
+  font-size: 9px; padding: 1px 6px; border-radius: 4px;
+  background: rgba(245,158,11,0.15); color: #d97706; font-weight: 700;
 }
+.ai-badge {
+  margin-left: auto; font-size: 9px; padding: 1px 6px; border-radius: 4px;
+  background: rgba(0,91,255),0.12); color: #005bff; font-weight: 700;
+  cursor: pointer; user-select: none;
+}
+.ai-badge:hover { background: rgba(0,91,255),0.22); }
+
+/* 自动识图开关 + 必填横幅 */
+.attr-toolbar {
+  display: flex; align-items: center; gap: 12px;
+  margin-bottom: 10px; padding: 8px 12px;
+  background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px;
+}
+.auto-recog-switch { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #374151; cursor: pointer; }
+.auto-recog-switch input { width: 15px; height: 15px; accent-color: #005bff; }
+.attr-req-banner {
+  margin-bottom: 10px; padding: 8px 12px; border-radius: 8px;
+  background: rgba(239,68,68,0.08); border: 1px solid #fca5a5;
+  font-size: 12px; color: #b91c1c; line-height: 1.5;
+}
+.attr-req-banner b { color: #dc2626; }
+.attr-req-banner .miss-chip {
+  display: inline-block; margin: 2px 4px 2px 0; padding: 1px 8px; border-radius: 10px;
+  background: #fee2e2; color: #b91c1c; font-size: 11px; cursor: pointer;
+  border: 1px solid #fca5a5; transition: all 0.15s;
+}
+.attr-req-banner .miss-chip:hover { background: #fecaca; box-shadow: 0 1px 4px rgba(220,38,38,0.2); }
+
+/* 颜色色块放大 */
+.color-dot {
+  width: 16px; height: 16px; border-radius: 50%; display: inline-block;
+  flex: 0 0 auto; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.12);
+}
+.chip:active { transform: scale(0.94); }
 
 /* 右侧输入列 */
-.attr-input-col { display: flex; align-items: center; }
 .mod-input {
   width: 100%; padding: 8px 12px; border: 1.5px solid #e5e7eb;
   border-radius: 8px; font-size: 13px; color: #1f2937;
   background: #fafbfc; transition: all 0.15s;
   outline: none;
 }
-.mod-input:focus { border-color: #3b82f6; background: #fff; box-shadow: 0 0 0 3px rgba(59,130,246,0.08); }
+.mod-input:focus { border-color: #005bff; background: #fff; box-shadow: 0 0 0 3px rgba(0,91,255),0.08); }
 .mod-input::placeholder { color: #c4cdd5; }
 .mod-select {
   width: 100%; padding: 8px 12px; border: 1.5px solid #e5e7eb;
@@ -2698,11 +3713,11 @@ export default {
   background-repeat: no-repeat; background-position: right 12px center;
   padding-right: 30px;
 }
-.mod-select:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,0.08); }
+.mod-select:focus { border-color: #005bff; box-shadow: 0 0 0 3px rgba(0,91,255),0.08); }
 
 /* Boolean 开关 */
 .bool-switch { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; color: #374151; }
-.bool-switch input[type="checkbox"] { width: 16px; height: 16px; accent-color: #3b82f6; }
+.bool-switch input[type="checkbox"] { width: 16px; height: 16px; accent-color: #005bff; }
 
 /* 属性空状态提示 */
 .attr-empty-hint {
@@ -2711,7 +3726,7 @@ export default {
   background: #fefce8; border: 1px solid #fde68a; border-radius: 8px;
   font-size: 13px; color: #92400e;
 }
-.hint-loading { color: #2563eb; font-weight: 500; }
+.hint-loading { color: #005bff; font-weight: 500; }
 .hint-error { color: #dc2626; }
 
 /* 底部操作栏 */
@@ -2739,7 +3754,7 @@ export default {
 }
 .chip:hover { border-color: #93c5fd; background: #eff6ff; }
 .chip.active {
-  background: #3b82f6; color: #fff; border-color: #3b82f6;
+  background: #005bff; color: #fff; border-color: #005bff;
   font-weight: 600;
 }
 
@@ -2752,7 +3767,7 @@ export default {
   padding: 14px;
 }
 .profit-card-title {
-  font-size: 12px; color: #0284c7;
+  font-size: 12px; color: #005bff;
   margin-bottom: 10px; font-weight: 600;
   text-transform: uppercase; letter-spacing: 0.5px;
 }
@@ -2781,7 +3796,7 @@ export default {
 .ai-gen-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ai-gen-label {
   padding: 3px 10px; border-radius: 4px; font-size: 12px; font-weight: 600;
-  background: rgba(59,130,246,0.1); color: #3b82f6; border: 1px solid rgba(59,130,246,0.2);
+  background: rgba(0,91,255),0.1); color: #005bff; border: 1px solid rgba(0,91,255),0.2);
 }
 .ai-gen-count { font-size: 12px; color: #6b7280; }
 .ai-gen-styles { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -2789,15 +3804,39 @@ export default {
   padding: 5px 12px; border-radius: 14px; font-size: 12px; cursor: pointer;
   border: 1px solid #e5e7eb; background: #ffffff; color: #6b7280; transition: all 0.15s;
 }
-.gen-style:hover { border-color: #93c5fd; color: #3b82f6; }
-.gen-style.active { border-color: #3b82f6; color: #3b82f6; background: rgba(59,130,246,0.08); font-weight: 600; }
+.gen-style:hover { border-color: #93c5fd; color: #005bff; }
+.gen-style.active { border-color: #005bff; color: #005bff; background: rgba(0,91,255),0.08); font-weight: 600; }
 .btn-ai-gen {
-  align-self: flex-start; padding: 9px 22px; border-radius: 8px; font-size: 14px; font-weight: 600;
-  background: #3b82f6; color: #fff; border: none; cursor: pointer; transition: background 0.2s;
+  padding: 9px 22px; border-radius: 8px; font-size: 14px; font-weight: 600;
+  background: #005bff; color: #fff; border: none; cursor: pointer; transition: background 0.2s;
   display: inline-flex; align-items: center; gap: 6px;
 }
-.btn-ai-gen:hover:not(:disabled) { background: #2563eb; }
+.btn-ai-gen:hover:not(:disabled) { background: #005bff; }
 .btn-ai-gen:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 图库工具按钮：刷新 / 一致性体检 / 剔除失真图 */
+.ai-gen-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.btn-img-tool {
+  padding: 8px 14px; border-radius: 8px; font-size: 13px; cursor: pointer;
+  background: #ffffff; color: #374151; border: 1px solid #e5e7eb; transition: all 0.15s;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.btn-img-tool:hover:not(:disabled) { border-color: #93c5fd; color: #005bff; }
+.btn-img-tool:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-img-tool.danger { border-color: #fca5a5; color: #b91c1c; background: #fef2f2; font-weight: 600; }
+.btn-img-tool.danger:hover { background: #fee2e2; border-color: #f87171; color: #991b1b; }
+/* 体检结果汇总条 */
+.audit-summary {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 12px; border-radius: 8px; background: #ffffff; border: 1px dashed #e5e7eb;
+}
+.audit-text { font-size: 12px; color: #6b7280; }
+.qc-chip {
+  font-size: 12px; font-weight: 700; padding: 2px 8px;
+  border-radius: 10px; border: 1px solid transparent; background: #f3f4f6; color: #6b7280;
+}
+.qc-chip.ok { background: #dcfce7; color: #15803d; border-color: #86efac; }
+.qc-chip.warn { background: #fff7ed; color: #b45309; border-color: #fdba74; }
+.qc-chip.bad { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }
 .spin { display: inline-block; animation: spin 1s linear infinite; }
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
@@ -2807,7 +3846,7 @@ export default {
   position: relative; border-radius: 8px; overflow: hidden;
   border: 2px solid transparent; background: #ffffff;
 }
-.image-card.primary { border-color: #4fc3f7; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15); }
+.image-card.primary { border-color: #005bff; box-shadow: 0 0 0 2px rgba(0, 91, 255, 0.15); }
 .image-card .thumb { width: 100%; height: 110px; object-fit: cover; display: block; }
 .image-actions {
   position: absolute; bottom: 0; left: 0; right: 0;
@@ -2815,7 +3854,7 @@ export default {
   background: linear-gradient(transparent, rgba(0,0,0,0.85));
 }
 .primary-badge {
-  background: #4fc3f7; color: #9ca3af;
+  background: #005bff; color: #9ca3af;
   padding: 2px 6px; border-radius: 3px; font-size: 9px; font-weight: 700;
 }
 .img-btn {
@@ -2839,16 +3878,16 @@ export default {
   background: transparent; color: #374151; font-size: 12px; cursor: pointer;
   transition: all 0.15s;
 }
-.img-group-tab:hover { border-color: #4fc3f7; color: #374151; }
+.img-group-tab:hover { border-color: #005bff; color: #374151; }
 .img-group-tab.active {
-  background: rgba(59, 130, 246, 0.15); border-color: #4fc3f7; color: #0284c7; font-weight: 600;
+  background: rgba(0, 91, 255, 0.15); border-color: #005bff; color: #005bff; font-weight: 600;
 }
 .img-source-filter { display: flex; gap: 6px; margin-bottom: 12px; }
 .src-chip {
   padding: 4px 12px; border: 1px solid #e5e7eb; border-radius: 6px;
   background: transparent; color: #374151; font-size: 12px; cursor: pointer;
 }
-.src-chip:hover { border-color: #4fc3f7; color: #374151; }
+.src-chip:hover { border-color: #005bff; color: #374151; }
 .src-chip.active { background: rgba(29,158,117,0.15); border-color: #1d9e75; color: #1d9e75; }
 .ai-badge {
   position: absolute; top: 4px; left: 4px;
@@ -2857,10 +3896,19 @@ export default {
 }
 .sku-tag {
   position: absolute; top: 4px; right: 4px; max-width: 70%;
-  background: rgba(59, 130, 246, 0.85); color: #9ca3af; font-size: 9px; font-weight: 600;
+  background: rgba(0, 91, 255, 0.85); color: #9ca3af; font-size: 9px; font-weight: 600;
   padding: 1px 5px; border-radius: 3px; z-index: 2;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* AI 生成图一致性得分徽章（图片左下角，避开 AI / SKU 标） */
+.qc-tag {
+  position: absolute; bottom: 4px; left: 4px; z-index: 2;
+  font-size: 9px; font-weight: 700; padding: 1px 5px;
+  border-radius: 3px; border: 1px solid transparent; cursor: help;
+}
+.qc-tag.ok { background: #dcfce7; color: #15803d; border-color: #86efac; }
+.qc-tag.warn { background: #fff7ed; color: #b45309; border-color: #fdba74; }
+.qc-tag.bad { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }
 
 /* ============================================================
    9 法则速查（gallery Tab 重做）
@@ -2885,8 +3933,8 @@ export default {
   flex-shrink: 0;
   width: 28px; height: 28px;
   border-radius: 50%;
-  background: rgba(59, 130, 246, 0.15);
-  color: #0284c7;
+  background: rgba(0, 91, 255, 0.15);
+  color: #005bff;
   display: flex; align-items: center; justify-content: center;
   font-size: 13px; font-weight: 700;
 }
@@ -2925,7 +3973,7 @@ export default {
   transition: all 0.2s;
 }
 .thumb-card:hover {
-  border-color: #4fc3f7;
+  border-color: #005bff;
   transform: translateY(-2px);
 }
 .thumb-card img {
@@ -2962,7 +4010,7 @@ export default {
   background: #ffffff; border: 1px solid #e5e7eb;
   border-radius: 8px; text-align: center;
 }
-.gallery-preview-title { font-size: 14px; color: #0284c7; font-weight: 600; }
+.gallery-preview-title { font-size: 14px; color: #005bff; font-weight: 600; }
 .gallery-preview-desc { font-size: 12px; color: #374151; margin-top: 4px; }
 .gallery-preview-close {
   position: absolute; top: 16px; right: 16px;
@@ -2970,7 +4018,7 @@ export default {
   color: #1f2937; padding: 6px 14px; border-radius: 6px;
   cursor: pointer; font-size: 13px;
 }
-.gallery-preview-close:hover { border-color: #4fc3f7; color: #0284c7; }
+.gallery-preview-close:hover { border-color: #005bff; color: #005bff; }
 
 /* ============================================================
    合规检查
@@ -3001,7 +4049,7 @@ export default {
   margin-bottom: 14px; padding-bottom: 12px;
   border-bottom: 1px solid #e5e7eb;
 }
-.preview-title { font-size: 13px; color: #0284c7; font-weight: 600; }
+.preview-title { font-size: 13px; color: #005bff; font-weight: 600; }
 .preview-meta { font-size: 11px; color: #374151; margin-top: 4px; }
 
 .preview-card {
@@ -3052,7 +4100,7 @@ export default {
   font-size: 22px; font-weight: 700; color: #9ca3af;
 }
 .preview-price .vat-badge {
-  background: #ffffff; color: #1976d2;
+  background: #ffffff; color: #005bff;
   padding: 1px 6px; border-radius: 3px;
   font-size: 10px; margin-left: 6px; font-weight: 600;
 }
@@ -3091,7 +4139,7 @@ export default {
 .preview-keywords { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .preview-keywords .kw-label { font-size: 12px; color: #374151; margin-right: 4px; }
 .kw-chip {
-  background: #ffffff; color: #1976d2;
+  background: #ffffff; color: #005bff;
   padding: 2px 8px; border-radius: 12px;
   font-size: 11px; font-weight: 500;
 }
@@ -3106,9 +4154,9 @@ export default {
 }
 .payload-block summary {
   padding: 8px 12px;
-  background: rgba(59, 130, 246, 0.06);
+  background: rgba(0, 91, 255, 0.06);
   font-size: 12px;
-  color: #0284c7;
+  color: #005bff;
   font-weight: 600;
   cursor: pointer;
   list-style: none;
@@ -3127,7 +4175,7 @@ export default {
    底部操作栏
    ============================================================ */
 .review-footer {
-  display: flex; justify-content: space-between; align-items: center;
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
   padding: 14px 24px;
   border-top: 1px solid #e5e7eb;
   background: #ffffff;
@@ -3136,6 +4184,13 @@ export default {
 .footer-status { font-size: 13px; }
 .status-ok { color: #4caf50; font-weight: 600; }
 .status-bad { color: #ef5350; font-weight: 600; }
+.footer-nav { display: flex; gap: 6px; }
+.btn-ghost {
+  padding: 8px 14px; background: transparent;
+  border: 1px solid #e5e7eb; color: #6b7280; border-radius: 8px;
+  cursor: pointer; font-size: 12px; transition: all 0.15s;
+}
+.btn-ghost:hover { border-color: #005bff; color: #005bff; background: #eff6ff; }
 .footer-actions { display: flex; gap: 10px; }
 .btn-secondary {
   padding: 10px 20px; background: transparent;
@@ -3143,7 +4198,7 @@ export default {
   color: #374151; border-radius: 8px;
   cursor: pointer; font-size: 13px;
 }
-.btn-secondary:hover { border-color: #4fc3f7; color: #0284c7; }
+.btn-secondary:hover { border-color: #005bff; color: #005bff; }
 
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 
@@ -3214,7 +4269,7 @@ export default {
 .cat-result-item:hover { background: #eff6ff; }
 .cat-result-item.selected {
   background: #dbeafe;
-  border-left: 3px solid #3b82f6;
+  border-left: 3px solid #005bff;
 }
 .cat-result-item.best { background: #fefce8; }
 .cat-result-item.best.selected { background: #dbeafe; }
@@ -3264,7 +4319,7 @@ export default {
 
 /* 数据来源标签颜色 */
 .hint-inline.api { color: #10b981; font-weight: 600; }
-.hint-inline.cache { color: #3b82f6; }
+.hint-inline.cache { color: #005bff; }
 .hint-inline.fallback { color: #f59e0b; }
 
 /* ============================================================
@@ -3287,4 +4342,157 @@ export default {
 .review-preview::-webkit-scrollbar-thumb:hover,
 .variants-list::-webkit-scrollbar-thumb:hover,
 .attrs-list::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.05); }
+
+/* ============================================================
+   中文友好属性控件（原产国 / 材质 / 尺码）
+   ============================================================ */
+.country-select-wrap { display: flex; align-items: center; gap: 10px; }
+.country-select { flex: 1; }
+.country-badge {
+  padding: 6px 10px; border-radius: 8px; background: #f3f4f6;
+  font-size: 13px; color: #1f2937; white-space: nowrap;
+}
+
+.brand-select-wrap { display: flex; align-items: center; gap: 10px; }
+.brand-select { flex: 1; }
+.brand-badge {
+  padding: 6px 10px; border-radius: 8px; background: #f3f4f6;
+  font-size: 13px; color: #1f2937; white-space: nowrap;
+}
+
+.material-wrap, .size-wrap, .color-wrap { display: flex; flex-direction: column; gap: 8px; }
+.material-input-row, .size-input-row { display: flex; align-items: center; gap: 8px; }
+.material-input, .size-input { flex: 1; }
+.material-hint, .size-hint, .color-hint {
+  font-size: 12px; color: #6b7280;
+}
+.material-cn { color: #005bff; font-weight: 600; }
+.material-chips, .color-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.material-chips .chip, .color-chips .chip {
+  padding: 5px 10px; border-radius: 16px; border: 1px solid #e5e7eb;
+  background: #fff; color: #374151; font-size: 12px; cursor: pointer;
+}
+.material-chips .chip:hover, .color-chips .chip:hover { background: #f3f4f6; }
+.material-chips .chip.active, .color-chips .chip.active {
+  background: rgba(41, 182, 246, 0.12); border-color: #005bff; color: #005bff;
+}
+.color-chip { display: inline-flex; align-items: center; gap: 6px; }
+.color-dot {
+  width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(0,0,0,0.1);
+  display: inline-block;
+}
+
+.btn-ghost {
+  padding: 7px 12px; border-radius: 8px; border: 1px solid #e5e7eb;
+  background: #fff; color: #374151; font-size: 12px; cursor: pointer;
+  white-space: nowrap;
+}
+.btn-ghost:hover { background: #f3f4f6; }
+.btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 尺码对照表 */
+.size-chart-mask { z-index: 210; }
+.size-chart-modal { width: 720px; max-width: 95vw; }
+.size-chart-tabs {
+  display: flex; gap: 8px; padding: 0 20px 12px; border-bottom: 1px solid #e5e7eb;
+}
+.size-chart-tab {
+  padding: 6px 14px; border-radius: 16px; border: 1px solid #e5e7eb;
+  background: #fff; color: #374151; font-size: 13px; cursor: pointer;
+}
+.size-chart-tab.active {
+  background: rgba(41, 182, 246, 0.12); border-color: #005bff; color: #005bff; font-weight: 600;
+}
+.size-chart-body { padding: 16px 20px 20px; }
+.size-chart-table {
+  width: 100%; border-collapse: collapse; font-size: 13px;
+}
+.size-chart-table th, .size-chart-table td {
+  padding: 10px 8px; text-align: center; border-bottom: 1px solid #e5e7eb;
+}
+.size-chart-table th { background: #f9fafb; color: #374151; font-weight: 600; }
+.size-chart-table tbody tr { cursor: pointer; transition: background 0.15s; }
+.size-chart-table tbody tr:hover { background: #f3f4f6; }
+.size-chart-tip {
+  margin-top: 12px; font-size: 12px; color: #6b7280; line-height: 1.5;
+}
+
+/* ============================================================
+   UI 重构覆写：统一令牌 + 修复对比度（置于末尾，优先级覆盖）
+   ============================================================ */
+.listing-page { font-family: var(--font); color: var(--text); }
+
+/* 主操作按钮：Ozon 蓝 + 白字（修复灰字显残） */
+.btn-primary, .btn-primary-sm {
+  background: var(--ozon);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 91, 255, 0.22);
+}
+.btn-primary:hover, .btn-primary-sm:hover { opacity: 1; background: var(--ozon-600); }
+.btn-primary-sm { border-radius: var(--r); }
+
+/* 次级按钮去奇怪藏蓝边 */
+.btn-secondary { border-color: var(--border-strong); color: var(--text); }
+.btn-secondary:hover { border-color: var(--ozon); color: var(--ozon); }
+
+/* 价格：深色可读（修复黄字看不清） */
+.price-cell { color: var(--text); }
+
+/* Ozon 预览卡：修复灰字显残，还原真实商品卡观感 */
+.preview-card {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-family: var(--font);
+}
+.preview-title { color: var(--ozon); }
+.preview-title-text { color: var(--text); }
+.preview-price { color: var(--ozon); }
+.preview-old-price s { color: var(--text-3); }
+.preview-meta-item .meta-label { color: var(--text-2); }
+.preview-meta-item .meta-val { color: var(--text); }
+.preview-desc summary { color: var(--text-2); }
+.preview-desc summary::before { color: var(--text-3); }
+.desc-content { color: var(--text-2); }
+.kw-chip { background: var(--ozon-50); color: var(--ozon); }
+.barcode-stripes { color: var(--text-2); }
+.barcode-num { color: var(--text-3); }
+.preview-rating { color: var(--text-2); }
+.preview-cart-btn {
+  background: var(--ozon); color: #fff; opacity: 1;
+  box-shadow: 0 4px 14px rgba(0, 91, 255, 0.28);
+}
+
+/* 徽标 / 标签灰字修复 */
+.primary-badge { color: #fff; }
+.sku-tag { color: #fff; }
+.variant-apply:hover { color: #fff; background: var(--ozon); border-color: var(--ozon); }
+.img-btn { color: var(--text); }
+.img-btn:hover { background: rgba(0,0,0,0.08); }
+
+/* 输入 / 卡片统一圆角与边框令牌 */
+.map-input, .map-textarea, .map-select,
+.mod-input, .mod-select, .category-picker, .attr-group-card,
+.profit-card, .products-table-wrap, .toolbar, .section-header,
+.records-list, .variants-drawer, .tags-section, .rule-card,
+.thumb-card, .image-card, .compliance-item, .pricing-detail-modal {
+  border-radius: var(--r);
+}
+.attr-group-card { border-radius: var(--r-lg); }
+.products-table-wrap { border-radius: var(--r-lg); }
+.review-modal { border-radius: var(--r-xl); }
+.pricing-detail-modal { border-radius: var(--r-lg); }
+
+/* 焦点环统一为 Ozon 蓝 */
+.map-input:focus, .map-textarea:focus,
+.mod-input:focus, .mod-select:focus {
+  border-color: var(--ozon);
+  box-shadow: 0 0 0 3px rgba(0, 91, 255, 0.1);
+}
+
+/* 通用 hover 蓝调 */
+.info-link, .ozon-link { color: var(--ozon); }
+
+/* 图片空态去藏蓝虚线 */
+.image-empty { border-color: var(--border-strong); color: var(--text-2); }
 </style>

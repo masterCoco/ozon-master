@@ -10,6 +10,11 @@ from app.database import SessionLocal
 from app.models import Product, ListingRecord
 from app.services.ozon_api import OzonAPI
 from app.services.image_filter import is_valid_product_image
+from app.services.text_sanitizer import (
+    sanitize_listing_title,
+    sanitize_keywords,
+    sanitize_description,
+)
 
 
 async def list_product_on_ozon(product_id: int, settings: dict) -> dict:
@@ -41,6 +46,20 @@ async def list_product_on_ozon(product_id: int, settings: dict) -> dict:
 
         # 构建 Ozon v3 上架 payload（读取 AI 补全的全部字段）
         product_data = _build_ozon_payload(product, settings)
+
+        # P1-1/P1-2 回写：若上架用的俄语标题/描述是从中文兜底的，写回商品库，
+        # 让用户在商品页也能看到正确俄文，避免下次上架再次重复兜底。
+        _rewritten = False
+        if _has_cjk(product.title_ru or ""):
+            product.title_ru = product_data["name"]
+            _rewritten = True
+        if (not product.description_ru) or _has_cjk(product.description_ru):
+            base_ru = _ensure_russian_description(product)
+            if base_ru and base_ru != (product.description_ru or ""):
+                product.description_ru = base_ru
+                _rewritten = True
+        if _rewritten:
+            db.commit()
 
         if use_real:
             result = await _submit_to_ozon(settings, product_data)
@@ -122,6 +141,91 @@ async def list_product_on_ozon(product_id: int, settings: dict) -> dict:
         db.close()
 
 
+def _inject_keywords_into_description(description_ru: str, keywords: str) -> str:
+    """把俄语搜索标签（keywords）并入提交给 Ozon 的 description。
+
+    Ozon v3 /product/import 没有独立的 keywords 字段，搜索索引依赖 name + description。
+    因此把俄语标签以结构化块追加到描述末尾，提升搜索曝光与质量分（上架成功率/质量）。
+
+    规则：
+    - 仅作用于上架 payload，不改动存储的 description_ru。
+    - 遵守 Ozon 5000 字符上限。
+    - 若标签正文已出现在描述里，跳过该标签避免重复堆砌。
+    """
+    desc = sanitize_description(description_ru)
+    kws = sanitize_keywords(keywords)
+    if not kws:
+        return desc[:5000]
+    kws_list = [k.strip() for k in kws.replace(";", ",").split(",") if k.strip()]
+    kws_list = [k for k in kws_list if k.lower() not in desc.lower()]
+    if not kws_list:
+        return desc[:5000]
+    block = "\n\nКлючевые слова: " + ", ".join(kws_list)
+    return (desc + block)[:5000]
+
+
+def _has_cjk(text: str) -> bool:
+    """判断文本是否仍含中文（俄语上架字段里的中文都是残留噪声）"""
+    return bool(text) and any('\u4e00' <= c <= '\u9fff' for c in text)
+
+
+def _suggest_category_ru_name(product: Product) -> str:
+    """用 Ozon 类目俄语名兜底标题——本地映射，无需 API，保证全俄文且类目准确。"""
+    try:
+        from app.services.ozon_category_mapper import suggest_categories
+        sugg = suggest_categories(
+            getattr(product, "title_cn", None) or getattr(product, "title_ru", None) or "",
+            getattr(product, "category", None) or "",
+            top_n=1,
+        )
+        if sugg:
+            return (sugg[0].get("name_ru") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _ensure_russian_title(product: Product) -> str:
+    """上架标题俄文化兜底（P1-1）。
+
+    优先用已清洗的 title_ru；若它为空或仍是中文（1688 采集曾直接把中文灌进
+    title_ru），则：
+      1) 先尝试本地中→俄逐词翻译；
+      2) 若翻译后仍残留中文（本地词典未覆盖该词），改用 Ozon 类目俄语名兜底，
+         确保提交给 Ozon 的标题 100% 俄文、且类目准确。
+    """
+    raw = product.title_ru or product.title_cn or ""
+    cleaned = sanitize_listing_title(raw)
+    if cleaned and not _has_cjk(cleaned):
+        return cleaned
+    from app.services.ai_optimizer import _cn_to_ru_title
+    translated = _cn_to_ru_title(product.title_cn or product.title_ru or "Товар")
+    if not _has_cjk(translated):
+        return translated
+    # 仍含中文 → 类目俄语名兜底（全俄文、类目准确）
+    cat_ru = _suggest_category_ru_name(product)
+    return cat_ru or "Качественный товар"
+
+
+def _ensure_russian_description(product: Product) -> str:
+    """上架描述俄文化兜底（P1-2）。
+
+    优先用 description_ru；若为空或仍是中文（sanitize 会把纯中文描述清空），
+    则用 1688 中文描述/标题套模板生成俄语描述。返回不含关键词块的纯描述，
+    关键词由 _inject_keywords_into_description 另行并入。
+    """
+    raw = product.description_ru or ""
+    if raw and not _has_cjk(raw):
+        base = sanitize_description(raw)
+        if len(base) >= 80:  # 有足够俄语内容才复用，避免极短文案
+            return base
+    from app.services.ai_optimizer import _generate_ru_description
+    title_cn = product.title_cn or "Товар"
+    return sanitize_description(
+        _generate_ru_description(title_cn, product.specs or {}, product.description_cn or "")
+    )
+
+
 def _build_ozon_payload(product: Product, settings: dict = None) -> dict:
     """构建完整的 Ozon v3 product/import payload
 
@@ -190,7 +294,6 @@ def _build_ozon_payload(product: Product, settings: dict = None) -> dict:
 
     payload = {
         "offer_id": offer_id,
-        "name": (product.title_ru or product.title_cn or "")[:500],
         "price": str(price_sent),
         "old_price": str(old_price_sent),
         "vat": vat,
@@ -202,7 +305,11 @@ def _build_ozon_payload(product: Product, settings: dict = None) -> dict:
         "weight_unit": product.weight_unit or "g",
         "dimension_unit": product.dimension_unit or "mm",
         "barcode": product.barcode or "",
-        "description": (product.description_ru or "")[:5000],
+        # name：俄文化兜底——若存储标题仍是中文/空，翻译为俄语（P1-1）
+        "name": _ensure_russian_title(product),
+        # description：俄语简介 + 并入的俄语标签（Ozon 无独立 keywords 字段，靠描述做搜索索引）
+        # description_ru 若为空/中文，先用俄文化兜底生成纯俄语描述（P1-2），再由本函数并入关键词
+        "description": _inject_keywords_into_description(_ensure_russian_description(product), product.keywords),
         "attributes": attributes,
     }
 

@@ -95,16 +95,23 @@ async def optimize_product(product_id: int, settings: dict) -> dict:
         keywords_cn = result.get("keywords_cn", "")
 
         # 更新数据库
-        product.title_ru = title_ru
-        product.description_ru = description_ru
+        # 注意：以下文案字段遵循「已有则保留」原则——AI 工作台(06文案/07标签/生图)
+        # 生成的俄语文案质量更高，AI 补全(本函数)只在字段为空时填充，避免覆盖好内容。
+        # 价格/划线价始终按最新成本重算（定价是动态的，不受此保护）。
+        if not product.title_ru:
+            product.title_ru = title_ru
+        if not product.description_ru:
+            product.description_ru = description_ru
         product.price_rub = round(price_rub, 0)
-        # PM 对接 问题6 修复：持久化 old_price_rub（划线价 = 售价 × 1.2）
         product.old_price_rub = round(price_rub * 1.2) if price_rub else 0
-        product.keywords = keywords
-        # ★ 翻译字段
-        product.title_ru_cn = title_ru_cn
-        product.description_ru_cn = description_ru_cn
-        product.keywords_cn = keywords_cn
+        if not product.keywords:
+            product.keywords = keywords
+        if not product.title_ru_cn:
+            product.title_ru_cn = title_ru_cn
+        if not product.description_ru_cn:
+            product.description_ru_cn = description_ru_cn
+        if not product.keywords_cn:
+            product.keywords_cn = keywords_cn
         # AI优化完成后状态改为 optimized（用户点优化后应立即看到"已优化"）
         product.status = "optimized"
         # ★ V9.15：利润率直接从 v2 引擎取（准确值）
@@ -317,10 +324,11 @@ def _smart_local_optimize(product, target_margin, logistics_cost, exchange_rate)
     pf = calc_profit(product.price_cny or 0, product.weight_kg or 0, v2_local)
     price_rub = pf["selling_price_rub"]
 
+    from app.services.text_sanitizer import sanitize_keywords, sanitize_description
     return {
-        "title_ru": title_ru,
-        "description_ru": desc_ru,
-        "keywords": ", ".join(keywords[:10]),
+        "title_ru": sanitize_listing_title(title_ru, max_len=150),
+        "description_ru": sanitize_description(desc_ru),
+        "keywords": sanitize_keywords(", ".join(keywords[:10])),
         "price_rub": price_rub,
         # 本地模式翻译：直接用原始中文信息作为翻译参考
         "title_ru_cn": title_cn or "",
@@ -340,10 +348,9 @@ def _cn_to_ru_title(title_cn: str) -> str:
     # 如果替换后还是中文为主，加前缀
     if any('\u4e00' <= c <= '\u9fff' for c in result):
         result = f"Качественный товар: {result}"
-    else:
-        result = f"{result} | Премиум качество"
 
-    return result[:150]
+    from app.services.text_sanitizer import sanitize_listing_title
+    return sanitize_listing_title(result, max_len=150)
 
 
 def _generate_ru_description(title_cn: str, specs: dict, desc_cn: str) -> str:
@@ -386,8 +393,8 @@ def _generate_ru_description(title_cn: str, specs: dict, desc_cn: str) -> str:
 
 
 def _extract_keywords(title_cn: str, specs: dict) -> list:
-    """提取俄语关键词"""
-    keywords = ["ozon", "доставка из китая"]
+    """提取俄语关键词（不再预置 ozon / доставка из китая 等垃圾 token）"""
+    keywords = []
 
     for cn, ru in RU_TRANSLATIONS.items():
         if cn in (title_cn or ""):

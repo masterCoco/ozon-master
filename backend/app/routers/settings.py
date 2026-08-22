@@ -21,8 +21,6 @@ DEFAULT_SETTINGS = {
     "ai_model": "qwen-plus",
     "ai_api_host": "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "cookie_1688": "",
-    "first_mile_method": "air_economy",
-    "logistics_zone": "zone_1",
     "packaging_cost_rub": "15.0",
     "ad_budget_pct": "5.0",
     "return_loss_pct": "3.0",
@@ -50,9 +48,20 @@ DEFAULT_SETTINGS = {
     # 公式预览示例值（前端默认，不存DB也返回）
     "purchase_price_example": "7.35",           # ① 示例进货价(元)
     "weight_g_example": "87",                   # ② 示例重量(g)
-    # Opus AI 工作台 (koozhan.com 中转站)
+    # Opus AI 工作台 (wawapii.com 中转站, Claude 系列模型)
     "opus_api_key": "",
-    "opus_base_url": "https://koozhan.com/v1",
+    "opus_base_url": "https://wawapii.com/v1",
+    # 生图中转站 (visionary.beer, 异步任务模式; 与 Opus 互相独立)
+    "image_api_key": "",
+    "image_base_url": "https://api.visionary.beer/v1",
+    # 默认生图模型：nano-banana-pro（基于 Gemini 图像编辑，对「保持同一件产品」还原度明显
+    # 优于 gpt-image-2 的纯文生图倾向）。有参考图时 pick_reference_model 也会把 gpt-image-2
+    # 升级到它；此处直接设为默认，纯文生图场景同样受益。注意 nano-banana-pro 仅支持 2K/4K，
+    # 分辨率会被 normalize_resolution 自动抬到 2K，不另发 1K 以免 100% 失败。
+    "image_model": "nano-banana-pro",
+    # 视觉分析中转站 (默认与文本共用 wawapii; 留空则回退 opus_*)
+    "vision_api_key": "",
+    "vision_base_url": "",
 }
 
 FLOAT_KEYS = {

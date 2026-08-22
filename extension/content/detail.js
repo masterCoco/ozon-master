@@ -422,8 +422,8 @@ function parseCartText(text) {
 
   // 已选数量 — 匹配 "已选X款Y双" 或 "已选X件" 等
   // 优先取「数量词」后面的数字（双/件/个/套），这是实际采购数量
-  const countMatch = t.match(/已选[\d]*款?[\s]*(\d+)[\s]*(?:双|件|个|套)/)
-    || t.match(/已选[\s]*(\d+)[\s]*(?:双|件|个|套)/)
+  const countMatch = t.match(/已选[\d]*款?[\s]*(\d+)[\s]*(?:双|件|个|套|包)/)
+    || t.match(/已选[\s]*(\d+)[\s]*(?:双|件|个|套|包)/)
     || t.match(/已选[\s]*(\d+)/);
   const itemCount = countMatch ? parseInt(countMatch[1]) : 0;
 
@@ -567,6 +567,42 @@ function readSelectedSpecValues() {
       }
     }
   }
+
+  // 3) 新版 1688 展开视图 .expand-view-list：用户直接在尺码行里填数量，
+  //    属性按钮区未必有 selected 状态。取「数量>0」或「当前高亮」的行文本作为规格。
+  try {
+    const expandContainers = document.querySelectorAll(
+      ".expand-view-list, [class*='expand-view-list'], [class*='expandViewList'], " +
+      ".sku-expand-list, [class*='sku-expand-list'], [class*='skuExpandList']"
+    );
+    for (const container of expandContainers) {
+      const items = container.querySelectorAll(
+        ".expand-view-item, [class*='expand-view-item'], [class*='expandViewItem'], " +
+        ".sku-expand-item, [class*='sku-expand-item'], [class*='skuExpandItem'], " +
+        "tr, li, [class*='item']"
+      );
+      for (const item of items) {
+        // 找数量输入框/显示值：input[value]、class 含 quantity/amount/count
+        const qtyEl = item.querySelector(
+          "input[type='number'], input[type='text'], [class*='quantity'], [class*='amount'], [class*='count'], [class*='qty']"
+        );
+        const qtyText = (qtyEl?.value || qtyEl?.textContent || "").trim();
+        const qty = parseInt(qtyText, 10);
+        const isActive = /active|selected|cur|checked|on/.test(item.className || "");
+        // 只要有数量>0，或行本身是高亮状态，就认为是当前选中 SKU
+        if ((qty > 0) || isActive) {
+          const labelEl = item.querySelector(
+            ".item-label, [class*='item-label'], [class*='itemLabel'], .sku-name, [class*='skuName'], td"
+          );
+          const txt = (labelEl?.getAttribute("title") || labelEl?.textContent || item.textContent || "").trim();
+          if (txt && !values.includes(txt) && values.length < 5) values.push(txt);
+          // 取第一行数量>0 即可（通常只有一个 SKU 被选中购买）
+          if (qty > 0) break;
+        }
+      }
+    }
+  } catch (e) {}
+
   return values;
 }
 
@@ -681,10 +717,113 @@ function pushLiveSelection() {
   }
 }
 
-// 从侧边栏反向点选：把卡片规格同步到 1688 页面（点中对应按钮）
+// 注入反向联动高亮样式（只注一次）
+let _focusStyleInjected = false;
+function _ensureFocusStyle() {
+  if (_focusStyleInjected) return;
+  _focusStyleInjected = true;
+  const style = document.createElement("style");
+  style.textContent = `
+    .ozon-ext-focus {
+      outline: 2px dashed #2563eb !important;
+      outline-offset: 2px !important;
+      background-color: rgba(37, 99, 235, 0.08) !important;
+      transition: background-color 0.2s ease;
+    }
+  `;
+  (document.head || document.documentElement).appendChild(style);
+}
+
+// 从侧边栏反向点选：在 1688 页面高亮对应 SKU 规格
 function focusSkuOnPage(spec) {
   const tokens = parseSpecTokens(spec);
   if (!tokens.length) return false;
+
+  _ensureFocusStyle();
+
+  // 1) 优先高亮新版展开视图 .expand-view-list 里的尺码行（用户可见的真实 SKU 列表）
+  //    1688 真实 class 可能带哈希后缀，使用 contains 选择器兜底；文本匹配用整个 item 的 textContent。
+  const expandContainers = document.querySelectorAll(
+    ".expand-view-list, [class*='expand-view-list'], [class*='expandViewList'], " +
+    ".sku-expand-list, [class*='sku-expand-list'], [class*='skuExpandList']"
+  );
+  for (const container of expandContainers) {
+    const items = container.querySelectorAll(
+      ".expand-view-item, [class*='expand-view-item'], [class*='expandViewItem'], " +
+      ".sku-expand-item, [class*='sku-expand-item'], [class*='skuExpandItem'], " +
+      "tr, li, [class*='item']"
+    );
+    let matched = null;
+    let bestScore = 0;
+    for (const item of items) {
+      // 收集整行所有可见文本（包括 title 属性），避免 title/textContent 二选一漏掉
+      const labelEl = item.querySelector(
+        ".item-label, [class*='item-label'], [class*='itemLabel'], .sku-name, [class*='skuName'], td"
+      );
+      const titleTxt = (labelEl?.getAttribute("title") || "").trim();
+      const textTxt = (item.textContent || "").trim();
+      const txt = titleTxt || textTxt;
+      if (!txt) continue;
+
+      const itemTokens = parseSpecTokens(txt);
+      // 评分：每个卡片 token 在 itemTokens 里命中一次 +1；同时要求至少命中一个
+      let score = 0;
+      let anyHit = false;
+      for (const t of tokens) {
+        if (!t) continue;
+        const hit = itemTokens.some((it) => {
+          if (!it) return false;
+          return it.includes(t) || t.includes(it);
+        });
+        if (hit) { score++; anyHit = true; }
+      }
+      item.classList.remove("ozon-ext-focus");
+      if (anyHit && score > bestScore) {
+        bestScore = score;
+        matched = item;
+      }
+    }
+    if (matched) {
+      matched.classList.add("ozon-ext-focus");
+      matched.scrollIntoView({ block: "center", behavior: "smooth" });
+      // 尝试在 1688 页面真正「选中」这个尺码：
+      // 1) 优先点行内按钮/可选中元素；2) 如果没有，尝试把数量输入框设为 1 并触发 change
+      try {
+        const clickable = matched.querySelector(
+          "button, [role='button'], [class*='select'], [class*='check'], [class*='radio'], a"
+        );
+        if (clickable) {
+          clickable.click();
+        } else {
+          // 新版展开视图通常靠数量输入框触发选中：设置 1 件并派发改动事件
+          const qtyInput = matched.querySelector("input[type='number'], input[type='text']");
+          if (qtyInput) {
+            // 先把同容器其他行的数量清空/置 0，避免 1688 认为多个 SKU 同时被选中
+            for (const other of items) {
+              if (other === matched) continue;
+              const otherInput = other.querySelector("input[type='number'], input[type='text']");
+              if (otherInput && otherInput.value && otherInput.value !== "0") {
+                otherInput.value = "0";
+                otherInput.dispatchEvent(new Event("input", { bubbles: true }));
+                otherInput.dispatchEvent(new Event("change", { bubbles: true }));
+              }
+            }
+            qtyInput.focus();
+            qtyInput.value = "1";
+            qtyInput.dispatchEvent(new Event("input", { bubbles: true }));
+            qtyInput.dispatchEvent(new Event("change", { bubbles: true }));
+          } else {
+            matched.click();
+          }
+        }
+      } catch (e) {}
+      // 多次延迟推送，确保页面底部栏更新后 sidepanel 能拿到最新价格/运费/数量
+      [200, 600, 1200, 2000].forEach((d) => setTimeout(pushLiveSelection, d));
+      return true;
+    }
+  }
+
+  // 2) 兜底：点击 SKU 属性选择器（颜色/尺码按钮）
   const root = _findSkuRoot();
   if (!root) return false;
   let clicked = 0;

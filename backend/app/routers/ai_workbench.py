@@ -6,7 +6,7 @@
   - POST /scenes       场景识别 (4类场景 + Prompt)
   - POST /copywriting  多语言营销文案 (中/英/俄)
   - POST /tags         商品热门标签
-  - POST /generate-image 图片生成 (Opus/GPT Image 2)
+  - POST /generate-image 图片生成 (visionary 中转站, gpt-image-2 / nano-banana 系列)
   - GET  /health       健康检查 / 配置读取
 """
 
@@ -62,12 +62,28 @@ class TagsRequest(BaseModel):
     count: int = 15
 
 
+class SaveToProductRequest(BaseModel):
+    """把 AI 工作台产出的俄语/中文/标签信息沉淀回商品表（PM: 数据沉淀，对应 P1-6）
+
+    - copywriting: 06 营销文案返回 {title_cn, title_en, title_ru, desc_cn, desc_en, desc_ru}
+    - tags:        07 热门标签返回 [{cn, ru}, ...]
+    - image_analysis: 01 图片分析返回 {features, style_tags, target_audience, ...}（暂未映射 ozon_attributes）
+    """
+    product_id: int
+    copywriting: Optional[dict] = None
+    tags: Optional[List[dict]] = None
+    image_analysis: Optional[dict] = None
+
+
 class GenerateImageRequest(BaseModel):
     """统一生图请求（委托 app/services/image_gen.py 唯一生图服务）
 
     mode:
     - "listing": 为商品生成 listing 组图（需 product_id），OSS 上传 + 落库 product.images
     - "free":    自由文生图（需 prompt），仅返回生成结果，不落库
+
+    model: gpt-image-2 / nano-banana-pro / nano-banana-pro-cl / nano-banana-2-lite
+    reference_images: 可选参考图(公开 URL 或 Base64 Data URI)，传入即启用图生图
     """
     mode: str = "listing"
     # listing 模式
@@ -77,10 +93,39 @@ class GenerateImageRequest(BaseModel):
     custom_prompts: Optional[List[str]] = None
     n_images: int = 5
     sku_id: Optional[str] = None
+    use_reference: bool = True          # 自动用商品采集图作参考(图生图)
     # free 模式
     prompt: str = ""
     n: int = 1
     size: str = "1024x1024"
+    # 通用生图参数
+    model: str = "gpt-image-2"
+    resolution: str = "1K"
+    optimize_chinese_text: bool = False
+    reference_images: Optional[List[str]] = None
+    # 真实度与一致性质检（PM 阶段2）
+    fidelity: str = "balanced"   # strict=像素级还原 / balanced / creative=允许场景演绎
+    verify: bool = False         # 生成后用视觉模型校验"是否同一件产品"
+    min_score: int = 60          # 低于该分视为失真, listing 模式会按修正建议自动重生成一次
+
+
+class VerifyImageRequest(BaseModel):
+    """一致性复检: 拿真实产品图和生成图比对, 输出 0-100 分与修正建议
+
+    reference_image 缺省时, 自动取该商品第一张非 AI 采集图作基准。
+    """
+    generated_image: str
+    reference_image: str = ""
+    product_id: Optional[int] = None
+    interface: str = "default"   # default(haiku 快) / opus(更准)
+
+
+class AuditImagesRequest(BaseModel):
+    """图库一致性体检: 对商品所有 AI 图逐张打分并写回, 找出历史失真图"""
+    product_id: int
+    min_score: int = 60
+    only_ai: bool = True
+    force: bool = False          # 已有评分的图是否强制重检
 
 
 # ============================================================
@@ -184,6 +229,7 @@ async def ai_scenes(req: ScenesRequest, db: Session = Depends(get_db)):
 
     try:
         result = await client.recognize_scenes(title, desc)
+        logger.info(f"场景识别返回: scenes={len(result.get('scenes', []))}, master_prompt={bool(result.get('master_prompt'))}")
         return {"success": True, **result}
     except Exception as e:
         logger.error(f"场景识别失败: {e}")
@@ -201,11 +247,12 @@ async def ai_copywriting(req: CopywritingRequest, db: Session = Depends(get_db))
 
     try:
         result = await client.generate_copywriting(
-            title=title,
+            product_title=title,
             product_desc=desc,
             keywords=req.keywords,
             style=req.style,
         )
+        logger.info(f"文案生成返回: title_cn={bool(result.get('title_cn'))}, desc_cn={bool(result.get('desc_cn'))}")
         return {"success": True, **result}
     except Exception as e:
         logger.error(f"文案生成失败: {e}")
@@ -223,15 +270,112 @@ async def ai_tags(req: TagsRequest, db: Session = Depends(get_db)):
 
     try:
         result = await client.generate_tags(title, desc, count=req.count)
+        logger.info(f"标签生成返回: tags={len(result.get('tags', []))}")
         return {"success": True, **result}
     except Exception as e:
         logger.error(f"标签生成失败: {e}")
         return {"success": False, "error": str(e)[:300]}
 
 
+@router.post("/save-to-product")
+async def save_to_product(req: SaveToProductRequest, db: Session = Depends(get_db)):
+    """把 AI 工作台结果沉淀回商品表（title_ru/description_ru + 中文审核翻译 + keywords）
+
+    这是「AI 工作台 → 商品库」的回写链路，解决 PM 文档 P1-6 指出的
+    '草稿脆弱、数据没沉淀' 问题：此前 AI 产出只停在浏览器内存，上架时商品仍为空。
+
+    注意：ozon_attributes（Ozon 结构化类目属性，如材质/颜色/尺寸）的 AI 自动映射
+    依赖类目 schema 的 attr_id 匹配，复杂度高，作为后续增强（见代码末尾 TODO）。
+    """
+    product = db.query(Product).filter(Product.id == req.product_id).first()
+    if not product:
+        return {"success": False, "error": "商品不存在"}
+
+    written = []
+    cw = req.copywriting or {}
+    from app.services.text_sanitizer import (
+        sanitize_listing_title,
+        sanitize_description,
+        sanitize_keywords,
+    )
+    # 若模型没返回俄语标题，用俄语描述第一句兜底，确保上架页标题不为空
+    title_ru = cw.get("title_ru") or ""
+    desc_ru = cw.get("desc_ru") or ""
+    if not title_ru and desc_ru:
+        title_ru = desc_ru.split(".")[0].split("\n")[0].strip()
+        if len(title_ru) > 200:
+            title_ru = title_ru[:200]
+    if title_ru:
+        product.title_ru = sanitize_listing_title(title_ru); written.append("title_ru")
+    if desc_ru:
+        product.description_ru = sanitize_description(desc_ru); written.append("description_ru")
+    if cw.get("title_cn"):
+        product.title_ru_cn = cw["title_cn"]; written.append("title_ru_cn")
+    if cw.get("desc_cn"):
+        product.description_ru_cn = cw["desc_cn"]; written.append("description_ru_cn")
+
+    tags = req.tags or []
+    if tags:
+        ru = [t.get("ru", "") for t in tags if t.get("ru")]
+        cn = [t.get("cn", "") for t in tags if t.get("cn")]
+        if ru:
+            product.keywords = sanitize_keywords(", ".join(ru)); written.append("keywords")
+        if cn:
+            product.keywords_cn = "; ".join(cn); written.append("keywords_cn")
+
+    # 持久化 05 图片分析结果，供上架页「AI 一键生成标题」复用（比采集标题更准确）
+    if req.image_analysis:
+        product.image_analysis = req.image_analysis
+        written.append("image_analysis")
+
+    # TODO(后续增强): 把 image_analysis.features 中的材质/颜色等语义信息，
+    # 结合 get_ozon_attributes 返回的 schema 映射到 product.ozon_attributes。
+
+    # P1-3：保存时若缺失 Ozon 类目（type_id），自动 suggest-category 本地补全。
+    # 仅补全类目，不覆盖已存在的类目；属性映射仍需 AI 补全/手动（依赖 Ozon API）。
+    if not product.ozon_type_id:
+        try:
+            from app.services.ozon_category_mapper import suggest_categories
+            sugg = suggest_categories(
+                product.title_cn or product.title_ru or "",
+                product.category or "",
+                top_n=1,
+            )
+            if sugg:
+                s = sugg[0]
+                product.ozon_type_id = s.get("category_id") or product.ozon_type_id
+                product.ozon_category_id = (
+                    s.get("description_category_id") or s.get("category_id") or product.ozon_category_id
+                )
+                written.append("category(auto)")
+        except Exception as e:
+            logger.warning(f"保存时自动补全类目失败(忽略): {e}")
+
+    # 状态门打通：AI 工作台已生成关键俄语文案(标题/标签)的商品，若类目已具备即可顺畅走到上架。
+    # 仅升级不降级——已是 done 的不动；从未补全过的设 partial，让 list_product_on_ozon 的
+    # ai_status 门槛通过（真正的上架校验仍由 _validate_before_listing 把关类目/属性/图片/价格）。
+    # 以商品「当前实际内容」判定是否可进入已优化(跨多次保存累积)，而非仅看本次写入字段，
+    # 避免分多次保存(如本次只存了图片分析)导致 status 始终不翻转、上架页卡在「需先优化」。
+    # 需同时满足：已有俄语文案(标题/关键词之一) 且 已具备 Ozon 类目(type_id)，否则仍视为待优化。
+    content_ready = bool((product.title_ru or product.keywords) and product.ozon_type_id)
+    if written and content_ready:
+        if product.ai_status not in ("done",):
+            product.ai_status = "partial"
+        # PM 修复：保存后商品应进入「已优化」状态，商品列表不再显示「待优化」
+        if product.status not in ("optimized", "listed"):
+            product.status = "optimized"
+
+    db.commit()
+    return {
+        "success": True,
+        "written": written,
+        "message": f"已写入 {len(written)} 个字段到商品 #{req.product_id}",
+    }
+
+
 @router.post("/generate-image")
 async def generate_image(req: GenerateImageRequest, db: Session = Depends(get_db)):
-    """统一图片生成（Opus gpt-image-2 文生图）
+    """统一图片生成（visionary 中转站, gpt-image-2 / nano-banana 系列 文生图/图生图）
 
     两种模式（全系统生图统一委托 app/services/image_gen.py）:
     - mode=listing: 为商品生成 listing 组图 → OSS → 落库 product.images（与商品库画廊同一条链路）
@@ -240,15 +384,25 @@ async def generate_image(req: GenerateImageRequest, db: Session = Depends(get_db
     from app.services import image_gen
 
     if req.mode == "free":
-        return await image_gen.generate_raw(
+        res = await image_gen.generate_raw(
             db, prompt=req.prompt, n=req.n, size=req.size,
             upload_to_oss=True, product_id=req.product_id,
+            model=req.model, resolution=req.resolution,
+            optimize_chinese_text=req.optimize_chinese_text,
+            reference_images=req.reference_images,
+            use_reference=req.use_reference,
+            fidelity=req.fidelity, verify=req.verify, min_score=req.min_score,
         )
+        logger.info(
+            f"[生图-free] fidelity={req.fidelity} verify={req.verify} "
+            f"count={res.get('count')} qc={res.get('qc')}"
+        )
+        return res
 
     # listing 模式（默认）
     if not req.product_id:
         return {"success": False, "error": "listing 模式需要 product_id"}
-    return await image_gen.generate_for_product(
+    res = await image_gen.generate_for_product(
         db,
         product_id=req.product_id,
         style_key=req.style_preset,
@@ -256,4 +410,113 @@ async def generate_image(req: GenerateImageRequest, db: Session = Depends(get_db
         custom_prompts=req.custom_prompts,
         n_images=req.n_images,
         sku_id=req.sku_id,
+        model=req.model,
+        use_reference=req.use_reference,
+        resolution=req.resolution,
+        optimize_chinese_text=req.optimize_chinese_text,
+        reference_images=req.reference_images,
+        size=req.size,
+        fidelity=req.fidelity,
+        verify=req.verify,
+        min_score=req.min_score,
     )
+    logger.info(
+        f"[生图-listing] product={req.product_id} fidelity={req.fidelity} "
+        f"verify={req.verify} generated={res.get('generated')}/{res.get('expected')} qc={res.get('qc')}"
+    )
+    return res
+
+
+@router.post("/verify-image")
+async def verify_image(req: VerifyImageRequest, db: Session = Depends(get_db)):
+    """一致性复检: 对单张生成图重新打分（不重新生图）
+
+    用途: 用户对某张图存疑时手动复检; 或历史图批量体检。
+    reference_image 为空时自动取该商品第一张非 AI 采集图。
+    """
+    from app.services import image_gen
+
+    ref = (req.reference_image or "").strip()
+    title = ""
+    if req.product_id:
+        product = db.query(Product).filter(Product.id == req.product_id).first()
+        if product:
+            title = product.title_ru or product.title_cn or ""
+            if not ref:
+                refs = image_gen._collect_reference_images(product, max_refs=1)
+                ref = refs[0] if refs else ""
+    if not ref:
+        return {"success": False, "error": "缺少参考图: 该商品没有可用的原始采集图，请手动指定 reference_image"}
+    if not (req.generated_image or "").strip():
+        return {"success": False, "error": "缺少 generated_image"}
+
+    res = await image_gen.verify_consistency(
+        db, ref, req.generated_image, product_title=title, interface=req.interface
+    )
+    logger.info(f"[QC复检] product={req.product_id} score={res.get('score')} verdict={res.get('verdict')}")
+    return {"success": bool(res.get("ok")), **res}
+
+
+@router.post("/audit-product-images")
+async def audit_product_images(req: AuditImagesRequest, db: Session = Depends(get_db)):
+    """图库一致性体检: 对商品图库里的 AI 图逐张打分, 结果写回 product.images
+
+    解决存量问题: 质检功能上线前生成的 AI 图没有分数, 上架审核时才发现"不是这件商品"。
+    体检后前端可直接按分数标红并剔除。
+    """
+    from app.services import image_gen
+
+    res = await image_gen.audit_product_images(
+        db,
+        product_id=req.product_id,
+        min_score=req.min_score,
+        only_ai=req.only_ai,
+        force=req.force,
+    )
+    logger.info(
+        f"[图库体检] product={req.product_id} checked={res.get('checked')} "
+        f"avg={res.get('avg_score')} failed={res.get('failed')}"
+    )
+    return res
+
+
+class PreviewPromptRequest(BaseModel):
+    """预览「实际发给生图模型的 prompt」——不调用生图接口，不消耗额度。
+
+    核心用途：验证商品标题（尤其品牌名）是否已被隔离在 prompt 之外。
+    实测背景：标题 "华美盾...- 阿里巴巴, премиум качество" 曾被原样拼进 prompt，
+    导致模型把「华美盾」画到手套上，一致性质检仅 35~45 分。
+    """
+    product_id: int
+    style_preset: str = "white_bg"
+    custom_prompt: str = ""
+    custom_prompts: Optional[List[str]] = None
+    n_images: int = 5
+    use_reference: bool = True
+    reference_images: Optional[List[str]] = None
+    fidelity: str = "balanced"
+    model: str = "gpt-image-2"
+
+
+@router.post("/preview-prompt")
+async def preview_prompt(req: PreviewPromptRequest, db: Session = Depends(get_db)):
+    """零成本预览生图 prompt + 标题泄漏自检（不消耗生图额度）"""
+    from app.services import image_gen
+
+    res = image_gen.preview_listing_prompts(
+        db,
+        product_id=req.product_id,
+        style_key=req.style_preset,
+        custom_prompt=req.custom_prompt,
+        custom_prompts=req.custom_prompts,
+        n_images=req.n_images,
+        use_reference=req.use_reference,
+        reference_images=req.reference_images,
+        fidelity=req.fidelity,
+        model=req.model,
+    )
+    logger.info(
+        f"[Prompt预览] product={req.product_id} model={res.get('model')} "
+        f"refs={res.get('reference_count')} title_isolated={res.get('title_isolated')}"
+    )
+    return res

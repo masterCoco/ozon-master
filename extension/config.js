@@ -1,7 +1,7 @@
 // 插件配置 — 后端服务地址
 const CONFIG = {
   // 后端 API 基础地址（本地开发用 localhost，生产可改）
-  API_BASE: "http://localhost:8000",
+  API_BASE: "http://localhost:8001",
   // 导入端点
   IMPORT_ENDPOINT: "/api/products/import-from-extension",
   // 标题+标签生成端点
