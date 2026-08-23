@@ -15,6 +15,7 @@ from app.services.text_sanitizer import (
     sanitize_keywords,
     sanitize_description,
 )
+from app.services.workflow_state import listing_blockers
 
 
 async def list_product_on_ozon(product_id: int, settings: dict) -> dict:
@@ -669,14 +670,5 @@ def _validate_before_listing(product: Product) -> str | None:
 
     避免在 payload 缺关键字段时被 Ozon 静默拒绝，导致「显示已上架实则没上架」。
     """
-    if not (product.title_ru or product.title_cn):
-        return "标题为空"
-    if not product.price_rub:
-        return "售价未设置"
-    images = _normalize_images(product.images)
-    if not images:
-        return "无有效图片（至少 1 张）"
-    attrs = _build_attributes(product)
-    if not attrs:
-        return "未填写任何 Ozon 属性（请先在 Ozon 属性页补全必填项，或运行 AI 补全）"
-    return None
+    blockers = listing_blockers(product)
+    return blockers[0] if blockers else None
