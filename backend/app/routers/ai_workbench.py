@@ -12,6 +12,7 @@
 
 import json
 import logging
+from datetime import datetime
 from typing import Optional, List
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
@@ -19,6 +20,7 @@ from pydantic import BaseModel
 
 from app.database import get_db, SessionLocal
 from app.models import Settings as SettingsModel, Product
+from app.services.workflow_state import evaluate_product
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +130,40 @@ class AuditImagesRequest(BaseModel):
     force: bool = False          # 已有评分的图是否强制重检
 
 
+class WorkbenchStateRequest(BaseModel):
+    """AI 工作台可恢复状态，支持增量保存。"""
+    completed_steps: Optional[List[str]] = None
+    selected_keywords: Optional[List[dict]] = None
+    image_analysis: Optional[dict] = None
+    scenes: Optional[dict] = None
+    copywriting: Optional[dict] = None
+    tags: Optional[List[dict]] = None
+    img_prompt: Optional[str] = None
+
+
+def _default_workbench_state() -> dict:
+    return {
+        "completed_steps": [],
+        "selected_keywords": [],
+        "image_analysis": None,
+        "scenes": None,
+        "copywriting": None,
+        "tags": [],
+        "img_prompt": "",
+    }
+
+
+def _merge_workbench_state(current, patch: dict) -> dict:
+    state = _default_workbench_state()
+    if isinstance(current, dict):
+        state.update(current)
+    for key, value in patch.items():
+        if value is not None:
+            state[key] = value
+    state["updated_at"] = datetime.utcnow().isoformat()
+    return state
+
+
 # ============================================================
 # 辅助: 加载 Opus 配置
 # ============================================================
@@ -180,6 +216,38 @@ async def health_check(db: Session = Depends(get_db)):
         "opus": health,
         "has_api_key": bool(cfg.get("opus_api_key")),
         "base_url": cfg.get("opus_base_url", "(default)"),
+    }
+
+
+@router.get("/state/{product_id}")
+def get_workbench_state(product_id: int, db: Session = Depends(get_db)):
+    """Load the last AI workbench checkpoint for a product."""
+    product = db.query(Product).filter(Product.id == product_id).first()
+    if not product:
+        return {"success": False, "error": "商品不存在"}
+    state = _default_workbench_state()
+    if isinstance(product.ai_workbench_state, dict):
+        state.update(product.ai_workbench_state)
+    return state
+
+
+@router.put("/state/{product_id}")
+def save_workbench_state(
+    product_id: int,
+    req: WorkbenchStateRequest,
+    db: Session = Depends(get_db),
+):
+    """Persist an incremental AI workbench checkpoint."""
+    product = db.query(Product).filter(Product.id == product_id).first()
+    if not product:
+        return {"success": False, "error": "商品不存在"}
+    state = _merge_workbench_state(product.ai_workbench_state, req.model_dump(exclude_none=True))
+    product.ai_workbench_state = state
+    db.commit()
+    return {
+        "success": True,
+        **state,
+        "workflow": evaluate_product(product).to_dict(),
     }
 
 
@@ -366,10 +434,12 @@ async def save_to_product(req: SaveToProductRequest, db: Session = Depends(get_d
             product.status = "optimized"
 
     db.commit()
+    workflow = evaluate_product(product).to_dict()
     return {
         "success": True,
         "written": written,
         "message": f"已写入 {len(written)} 个字段到商品 #{req.product_id}",
+        "workflow": workflow,
     }
 
 

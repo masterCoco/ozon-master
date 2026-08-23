@@ -34,6 +34,9 @@
         <span class="ws-ref" v-if="refCount">· {{ refCount }} 张参考图</span>
       </div>
       <div class="ws-right">
+        <span class="ws-next" v-if="workflowSnapshot?.next_action">
+          下一步：{{ workflowSnapshot.next_action.label }}
+        </span>
         <div class="ws-progress-bar" :title="`已完成 ${completedCount} / 7 个步骤`">
           <div class="ws-progress-fill" :style="{ width: progressPct + '%' }"></div>
         </div>
@@ -623,6 +626,9 @@ export default {
       previewing: false,
       promptPreview: null,
       genError: null,   // {error_type, error, hint, error_detail}
+      workflowSnapshot: null,
+      checkpointSaveTimer: null,
+      _checkpointCompletedSteps: [],
       // 08-1 智能图片分析（Vision → 生图提示词）
       analyzeImages: [],        // 参考图 base64 列表（≤5）
       autoLoadingImages: false, // 防止选择商品时自动带图并发重复
@@ -789,10 +795,19 @@ export default {
         console.error('加载设置失败:', e)
       }
     },
-    onSelectProduct() {
+    async onSelectProduct() {
       if (!this.selectedPid) return
       // 切换商品时清空上次的分析结果，避免串到别的商品上
       this.imageAnalysis = null
+      this.analysis = {}
+      this.scenes = {}
+      this.copywriting = {}
+      this.hotTags = {}
+      this.keywords = []
+      this.selectedKeywords = []
+      this.generatedImages = []
+      this.imgPrompt = ''
+      this.workflowSnapshot = null
       const p = this.products.find(x => x.id === this.selectedPid)
       if (p) {
         this.productDescription = p.description_ru || p.description_cn || p.title_cn || ''
@@ -809,10 +824,64 @@ export default {
         this.referenceImages = this.extractProductReferenceImages(p)
         // 切换商品时清空 01 分析区，避免旧商品图残留；再自动带入新商品采集图
         this.analyzeImages = []
+        await this.loadWorkbenchState(this.selectedPid)
         this.autoLoadProductImages(p)
+        await this.loadWorkflow(this.selectedPid)
       } else {
         this.referenceImages = []
       }
+    },
+    async loadWorkbenchState(productId) {
+      try {
+        const res = await axios.get(`/api/ai-workbench/state/${productId}`)
+        if (!res.data || res.data.success === false) return
+        const state = res.data
+        if (Array.isArray(state.selected_keywords)) this.selectedKeywords = state.selected_keywords
+        if (Array.isArray(state.completed_steps)) {
+          // 结果对象优先恢复；completed_steps 只作为兼容旧检查点的提示。
+          this._checkpointCompletedSteps = state.completed_steps
+        }
+        if (state.image_analysis) this.imageAnalysis = state.image_analysis
+        if (state.scenes) this.scenes = state.scenes
+        if (state.copywriting) this.copywriting = state.copywriting
+        if (Array.isArray(state.tags) && state.tags.length) this.hotTags = { tags: state.tags }
+        if (typeof state.img_prompt === 'string' && state.img_prompt) this.imgPrompt = state.img_prompt
+        this.showToast('已恢复上次 AI 工作台进度', 'info')
+      } catch (e) {
+        console.warn('加载 AI 工作台检查点失败:', e)
+      }
+    },
+    async loadWorkflow(productId) {
+      try {
+        const res = await axios.get(`/api/products/${productId}/workflow`)
+        this.workflowSnapshot = res.data
+      } catch (e) {
+        console.warn('加载商品 workflow 失败:', e)
+      }
+    },
+    checkpointPayload() {
+      return {
+        completed_steps: Object.entries(this.stepDone).filter(([, done]) => done).map(([key]) => key),
+        selected_keywords: this.selectedKeywords,
+        image_analysis: this.imageAnalysis || null,
+        scenes: this.scenes && Object.keys(this.scenes).length ? this.scenes : null,
+        copywriting: this.copywriting && Object.keys(this.copywriting).length ? this.copywriting : null,
+        tags: this.hotTags?.tags || [],
+        img_prompt: this.imgPrompt || '',
+      }
+    },
+    async saveWorkbenchState() {
+      if (!this.selectedPid) return
+      try {
+        const res = await axios.put(`/api/ai-workbench/state/${this.selectedPid}`, this.checkpointPayload())
+        if (res.data?.workflow) this.workflowSnapshot = res.data.workflow
+      } catch (e) {
+        console.warn('保存 AI 工作台检查点失败:', e)
+      }
+    },
+    queueCheckpointSave() {
+      clearTimeout(this.checkpointSaveTimer)
+      this.checkpointSaveTimer = setTimeout(() => this.saveWorkbenchState(), 300)
     },
     // 从商品库回载已生成的 AI 图到 07 区（这些图已上传 OSS、已花钱，不应重生成）
     restoreGeneratedImages(p) {
@@ -958,7 +1027,10 @@ export default {
         const res = await axios.post('/api/ai-workbench/keywords', {
           product_id: this.selectedPid, title: '', desc: this.productDescription,
         })
-        if (res.data.success) this.keywords = res.data.keywords || []
+        if (res.data.success) {
+          this.keywords = res.data.keywords || []
+          this.queueCheckpointSave()
+        }
       } catch (e) { console.error('关键词失败:', e) }
     },
     async fetchAnalysis() {
@@ -969,6 +1041,7 @@ export default {
         if (res.data.success) {
           this.analysis = res.data
           this.productDescription = res.data.description || this.productDescription
+          this.queueCheckpointSave()
         }
       } catch (e) { console.error('分析失败:', e) }
     },
@@ -988,6 +1061,7 @@ export default {
             this.imgPrompt = res.data.master_prompt
           }
           this.selectedScene = null
+          this.queueCheckpointSave()
           return true
         } else {
           console.error('场景识别失败:', res.data.error)
@@ -1020,6 +1094,7 @@ export default {
         const res = await axios.post('/api/ai-workbench/copywriting', payload)
         if (res.data.success) {
           this.copywriting = res.data
+          this.queueCheckpointSave()
           return true
         } else {
           console.error('文案生成失败:', res.data.error)
@@ -1039,6 +1114,7 @@ export default {
         const res = await axios.post('/api/ai-workbench/tags', payload)
         if (res.data.success) {
           this.hotTags = res.data
+          this.queueCheckpointSave()
           return true
         } else {
           console.error('标签生成失败:', res.data.error)
@@ -1056,9 +1132,11 @@ export default {
       const idx = this.selectedKeywords.findIndex(s => s.word === kw.word)
       if (idx >= 0) this.selectedKeywords.splice(idx, 1)
       else this.selectedKeywords.push(kw)
+      this.queueCheckpointSave()
     },
     selectAllKeywords() {
       this.selectedKeywords = [...this.filteredKeywords]
+      this.queueCheckpointSave()
     },
     fillKeywordsToInput() {
       this.cwInputText = this.selectedKeywords.map(k => k.word).join(' ')
@@ -1185,6 +1263,8 @@ export default {
               : (res.data.urls || []).map(u => ({ url: u }))
             this.qcSummary = res.data.qc || null
             this.showToast(res.data.message || `成功生成 ${res.data.generated} 张，已存入商品图库`, 'success')
+            await this.saveWorkbenchState()
+            await this.loadWorkflow(this.selectedPid)
           } else {
             this.setGenError(res.data)
           }
@@ -1200,6 +1280,7 @@ export default {
             this.generatedImages = (res.data.images || []).map(o => ({ ...o }))
             this.qcSummary = res.data.qc || null
             this.showToast(`成功生成 ${this.generatedImages.length} 张图片`, 'success')
+            this.queueCheckpointSave()
           } else {
             this.setGenError(res.data)
           }
@@ -1282,6 +1363,8 @@ export default {
         image_analysis: this.imageAnalysis || {},
       })
       if (res.data.success) {
+        await this.saveWorkbenchState()
+        this.workflowSnapshot = res.data.workflow || this.workflowSnapshot
         this.showToast(res.data.message || '已保存到商品', 'success')
       } else {
         this.showToast(res.data.error || '保存失败', 'error')
@@ -1308,6 +1391,7 @@ export default {
         image_analysis: this.imageAnalysis || {},
       })
       if (res.data.success) {
+        await this.saveWorkbenchState()
         this.showToast((res.data.message || '已保存') + '，正在打开上架页…', 'success')
         // 清除该商品在上架页的旧草稿，避免本地空草稿覆盖刚保存的 AI 数据
         try { localStorage.removeItem('ozon_listing_draft_' + this.selectedPid) } catch (e) {}
@@ -1420,6 +1504,8 @@ export default {
           if (failed.length) {
             this.showToast(`${failed.join('、')} 联动失败，可手动点「一键生成全部」重试`, 'error')
           }
+          await this.saveWorkbenchState()
+          await this.loadWorkflow(this.selectedPid)
         } else {
           this.showToast(res.data.error || '分析失败', 'error')
         }

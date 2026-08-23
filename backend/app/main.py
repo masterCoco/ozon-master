@@ -19,6 +19,7 @@ def _ensure_schema():
     needed = {
         "skus": "JSON",  # 2026-08-06 新增：SKU维度字段
         "detail_images": "JSON",  # 2026-08-11 新增：1688详情页图文块
+        "ai_workbench_state": "JSON",  # 2026-08-23 新增：AI工作台可恢复检查点
         "rich_content": "JSON",  # 2026-08-11 新增：已构建富内容JSON
         "rich_content_status": "VARCHAR(30)",  # 2026-08-11 新增：富内容发布状态
     }
