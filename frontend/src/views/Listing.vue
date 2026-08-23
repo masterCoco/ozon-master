@@ -27,7 +27,7 @@
     <div class="toolbar">
       <div class="toolbar-left">
         <span class="toolbar-info" v-if="products.length">
-          <b>{{ optimizedCount }}</b> 个已优化 · <b>{{ listedCount }}</b> 个已上架
+          <b>{{ reviewableCount }}</b> 个可审核 · <b>{{ listedCount }}</b> 个已上架
         </span>
         <span class="toolbar-info muted" v-else>还没有已优化的商品，请先去「AI 优化」处理</span>
       </div>
@@ -72,9 +72,9 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="p in products" :key="p.id" :class="{ listed: p.status === 'listed' }">
+          <tr v-for="p in products" :key="p.id" :class="{ listed: p.workflow?.stage === 'listed' || p.status === 'listed' }">
             <td>
-              <input type="checkbox" :value="p.id" v-model="selected" :disabled="p.status !== 'optimized'" />
+              <input type="checkbox" :value="p.id" v-model="selected" :disabled="!p.workflow?.can_submit_listing" />
             </td>
             <td class="id-cell">#{{ p.id }}</td>
             <td>
@@ -86,17 +86,20 @@
               <template v-else>—</template>
             </td>
             <td>
-              <span class="status-badge" :class="statusClass(p.status)">
-                {{ statusLabel(p.status) }}
+              <span class="status-badge" :class="statusClass(p.status, p.workflow)">
+                {{ workflowLabel(p) }}
               </span>
             </td>
             <td>
               <div class="action-btns">
-                <button v-if="p.status === 'optimized'" @click="openReview(p)" class="btn-sm btn-primary-sm" :disabled="listing">
+                <button v-if="p.workflow?.can_open_listing && p.workflow?.stage !== 'listed'" @click="openReview(p)" class="btn-sm btn-primary-sm" :disabled="listing">
                   {{ hasDraft(p.id) ? '继续编辑' : '审核上架' }}
                 </button>
-                <span v-else-if="p.status === 'listed'" class="listed-label">已上架</span>
-                <span v-else class="hint">需先优化</span>
+                <span v-else-if="p.workflow?.stage === 'listed' || p.status === 'listed'" class="listed-label">已上架</span>
+                <span v-else class="hint">{{ p.workflow?.next_action?.label || '需先完成 AI 优化' }}</span>
+                <div v-if="p.workflow?.blockers?.length" class="listing-blockers">
+                  {{ p.workflow.blockers.slice(0, 2).join('；') }}
+                </div>
               </div>
             </td>
           </tr>
@@ -1396,11 +1399,11 @@ export default {
   },
   computed:  {
     allSelected() {
-      const optimizable = this.products.filter(p => p.status === 'optimized')
-      return optimizable.length > 0 && this.selected.length === optimizable.length
+      const submitable = this.products.filter(p => p.workflow?.can_submit_listing)
+      return submitable.length > 0 && this.selected.length === submitable.length
     },
-    optimizedCount() {
-      return this.products.filter(p => p.status === 'optimized' || p.status === 'listed').length
+    reviewableCount() {
+      return this.products.filter(p => p.workflow?.can_open_listing && p.workflow?.stage !== 'listed').length
     },
     listedCount() {
       return this.products.filter(p => p.status === 'listed').length
@@ -1408,9 +1411,9 @@ export default {
     complianceChecks() {
       const p = this.reviewProduct || {}
       return {
-        title: !!(p.title_ru && p.title_ru.length >= 1 && p.title_ru.length <= 500),
+        title: !!((p.title_ru || p.title_cn) && (p.title_ru || p.title_cn).length <= 500),
         price: !!(p.price_rub && Number(p.price_rub) >= 0.01),
-        category: !!p.ozon_category_id,
+        category: !!(p.ozon_category_id || p.ozon_type_id),
         images: !!(p.images && p.images.length >= 1),
         weight: !!p.weight_g,
         sku: !!p.offer_id,
@@ -1640,7 +1643,7 @@ export default {
     },
     toggleAll(e) {
       this.selected = e.target.checked
-        ? this.products.filter(p => p.status === 'optimized').map(p => p.id)
+        ? this.products.filter(p => p.workflow?.can_submit_listing).map(p => p.id)
         : []
     },
     async listOne(id) {
@@ -1652,7 +1655,7 @@ export default {
           this.showToast(`${method}! SKU: ${res.data.ozon_offer_id}`, 'success')
           await Promise.all([this.loadProducts(), this.loadRecords()])
         } else {
-          this.showToast('上架失败: ' + (res.data.error || '未知错误'), 'error')
+          this.showListingBlockers(res.data)
         }
       } catch (e) {
         this.showToast('上架失败: ' + (e.response?.data?.detail || e.message), 'error')
@@ -1661,22 +1664,43 @@ export default {
     },
     async batchList() {
       if (!this.selected.length) return
+      const blocked = this.products.filter(p => this.selected.includes(p.id) && !p.workflow?.can_submit_listing)
+      if (blocked.length) {
+        this.showToast('有商品尚未通过统一上架门禁，请先处理 blockers', 'warning')
+        return
+      }
       this.listing = true
       try {
         const res = await axios.post('/api/listing/batch', { product_ids: this.selected })
-        this.showToast(`批量上架：${res.data.success}/${res.data.total} 成功`, 'success')
+        const failed = (res.data.results || []).filter(r => !r.success)
+        this.showToast(
+          failed.length
+            ? `批量上架：${res.data.success}/${res.data.total} 成功；${failed.length} 个有阻塞`
+            : `批量上架：${res.data.success}/${res.data.total} 成功`,
+          failed.length ? 'warning' : 'success',
+        )
         await Promise.all([this.loadProducts(), this.loadRecords()])
         this.selected = []
       } catch (e) {
-        this.showToast('批量上架失败', 'error')
+        this.showToast('批量上架失败：' + (e.response?.data?.error || e.message), 'error')
       }
       this.listing = false
     },
-    statusClass(s) {
-      return { draft: 'draft', optimized: 'optimized', listed: 'listed' }[s] || 'draft'
+    statusClass(s, workflow) {
+      const stages = { imported: 'draft', optimizing: 'pending', failed: 'failed', optimized: 'optimized', review: 'ready', listing_pending: 'pending', listed: 'listed' }
+      return stages[workflow?.stage] || { draft: 'draft', ready: 'ready', optimized: 'optimized', listed: 'listed' }[s] || 'draft'
     },
     statusLabel(s) {
-      return { draft: '待优化', optimized: '已优化', listed: '已上架' }[s] || '待优化'
+      return { draft: '待优化', ready: '就绪待审核', optimized: '已优化', listed: '已上架' }[s] || '待优化'
+    },
+    workflowLabel(p) {
+      return p.workflow?.label || this.statusLabel(p.status)
+    },
+    showListingBlockers(data) {
+      const blockers = data?.blockers || data?.workflow?.blockers || []
+      const message = blockers.length ? blockers.join('；') : (data?.error || '未知错误')
+      this.listErrorMsg = message
+      this.showToast('上架失败：' + message, 'error')
     },
     // === 属性选项获取（优先 API 字典 > 硬编码 fallback） ===
     // 获取属性的可选值列表（用于下拉/多选芯片）
@@ -1961,6 +1985,7 @@ export default {
         if (fresh.data && this.reviewProduct && this.reviewProduct.id === productId) {
           this.reviewProduct.images = fresh.data.images || this.reviewProduct.images
           this.reviewProduct.skus = fresh.data.skus || this.reviewProduct.skus
+          this.reviewProduct.workflow = fresh.data.workflow || this.reviewProduct.workflow
           const newCount = (this.reviewProduct.images || []).length
           // silent: 体检后内部刷新，避免和体检结果 toast 撞在一起
           if (!silent) this.showToast(`图库已刷新，当前 ${newCount} 张`, 'success')
@@ -2034,6 +2059,7 @@ export default {
             // 保留 tab 草稿上下文，只更新图片字段
             this.reviewProduct.images = fresh.data.images || []
             this.reviewProduct.skus = fresh.data.skus || this.reviewProduct.skus
+            this.reviewProduct.workflow = fresh.data.workflow || this.reviewProduct.workflow
           }
         } else {
           this.showToast('补图失败：' + (res.data.message || res.data.error || '未知'), 'error')
@@ -2911,9 +2937,7 @@ export default {
           await Promise.all([this.loadProducts(), this.loadRecords()])
         } else {
           // 失败不关弹窗，保留现场供核对/修改后重试
-          const errMsg = res.data.error || '未知错误'
-          this.listErrorMsg = errMsg
-          this.showToast('上架失败：' + errMsg, 'error')
+          this.showListingBlockers(res.data)
         }
       } catch (e) {
         this.listErrorMsg = e.response?.data?.detail || e.message
@@ -3081,6 +3105,9 @@ export default {
 .status-badge.draft { background: #ffffff; color: #374151; }
 .status-badge.optimized { background: rgba(0, 91, 255, 0.15); color: #005bff; }
 .status-badge.listed { background: rgba(76,175,80,0.15); color: #4caf50; }
+.status-badge.ready { background: rgba(29,158,117,0.12); color: #047857; }
+.status-badge.pending { background: rgba(245,158,11,0.14); color: #b45309; }
+.status-badge.failed { background: rgba(239,68,68,0.12); color: #b91c1c; }
 .action-btns { display: flex; gap: 6px; }
 .btn-sm { padding: 6px 14px; border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer; border: none; transition: all 0.2s; }
 .btn-outline { background: #fff; color: #005bff; border: 1.5px solid #005bff; }
@@ -3089,6 +3116,7 @@ export default {
 .btn-primary-sm:hover { opacity: 0.9; }
 .btn-primary-sm:disabled { opacity: 0.5; }
 .listed-label { color: #4caf50; font-size: 12px; font-weight: 600; }
+.listing-blockers { color: #b45309; font-size: 10px; line-height: 1.35; margin-top: 4px; max-width: 220px; }
 .hint { color: #6b7280; font-size: 12px; }
 .hint-inline { color: #9ca3af; font-size: 11px; font-weight: 400; margin-left: 6px; }
 

@@ -15,7 +15,7 @@ from app.services.text_sanitizer import (
     sanitize_keywords,
     sanitize_description,
 )
-from app.services.workflow_state import listing_blockers
+from app.services.workflow_state import evaluate_product, listing_blockers
 
 
 async def list_product_on_ozon(product_id: int, settings: dict) -> dict:
@@ -24,16 +24,39 @@ async def list_product_on_ozon(product_id: int, settings: dict) -> dict:
     try:
         product = db.query(Product).filter(Product.id == product_id).first()
         if not product:
-            return {"success": False, "error": "商品不存在"}
+            return {
+                "success": False,
+                "error": "商品不存在",
+                "blockers": ["商品不存在"],
+                "next_action": {"key": "products", "label": "返回商品库", "path": "/products"},
+            }
+
+        workflow = evaluate_product(product)
 
         # 检查 AI 补全状态
         if product.ai_status not in ("done", "partial"):
-            return {"success": False, "error": f"AI 补全未完成（当前状态: {product.ai_status}），请先触发 AI 补全"}
+            return {
+                "success": False,
+                "error": f"AI 补全未完成（当前状态: {product.ai_status}），请先触发 AI 补全",
+                "blockers": ["AI补全未完成"],
+                "next_action": {
+                    "key": "ai_workbench",
+                    "label": "去 AI 优化",
+                    "path": f"/ai-workbench?pid={product_id}",
+                },
+                "workflow": workflow.to_dict(),
+            }
 
         # 上架前校验：属性 / 图片 / 价格 / 标题缺一不可，避免空 payload 被 Ozon 静默拒绝
-        validation_error = _validate_before_listing(product)
-        if validation_error:
-            return {"success": False, "error": f"上架前校验未通过：{validation_error}"}
+        blockers = listing_blockers(product)
+        if blockers:
+            return {
+                "success": False,
+                "error": "上架前校验未通过",
+                "blockers": blockers,
+                "next_action": _next_listing_action(blockers, product_id),
+                "workflow": workflow.to_dict(),
+            }
 
         ozon_api_key = (settings.get("ozon_api_key") or "").strip()
         ozon_client_id = (settings.get("ozon_client_id") or "").strip()
@@ -133,6 +156,7 @@ async def list_product_on_ozon(product_id: int, settings: dict) -> dict:
             "method": "real" if use_real else "mock",
             "category_id": product_data.get("type_id"),
             "payload_fields": list(product_data.keys()),
+            "workflow": evaluate_product(product).to_dict(),
         }
     except Exception as e:
         import traceback as _tb
@@ -672,3 +696,12 @@ def _validate_before_listing(product: Product) -> str | None:
     """
     blockers = listing_blockers(product)
     return blockers[0] if blockers else None
+
+
+def _next_listing_action(blockers: list[str], product_id: int) -> dict:
+    text = " ".join(blockers)
+    if "图片" in text:
+        return {"key": "images", "label": "去补图片", "path": f"/listing?product_id={product_id}"}
+    if "属性" in text or "类目" in text:
+        return {"key": "ozon_attributes", "label": "去补 Ozon 属性", "path": f"/ozon-attributes/{product_id}"}
+    return {"key": "listing_review", "label": "返回上架审核", "path": f"/listing?product_id={product_id}"}
