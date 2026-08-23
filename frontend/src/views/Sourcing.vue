@@ -732,7 +732,8 @@ export default {
         price_cny: item.price_cny || 0,
         images: this.getSelectedImages(item),
         category: this.keyword,
-        status: 'optimized',
+        // 入库只代表已采集，AI 补全必须由商品库/工作台显式推进。
+        status: 'draft',
       }
 
       // 多 SKU：只入库用户勾选的，每个带独立进价/克重/定价（由克重+进价反推）

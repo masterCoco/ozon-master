@@ -91,6 +91,7 @@ class ProductResponse(BaseModel):
     keywords_cn: Optional[str] = ""
     # 05 图片分析结果（供工作台回载、上架页标题生成为权威依据）
     image_analysis: Optional[dict] = None
+    workflow: Optional[dict] = None
     created_at: datetime
     updated_at: datetime
 

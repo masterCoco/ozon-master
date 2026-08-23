@@ -42,6 +42,9 @@ def import_products_from_extension(products_data: List[dict], trigger_ai: bool =
           "success_count": M,
           "product_ids": [...],
           "ai_pending": True,   # AI 补全待触发
+          "workflows": [{"product_id": 1, "workflow": {...}}],
+          "workflow": {...},    # 单商品导入时的快捷字段
+          "next_action": {...},  # 单商品导入时的快捷字段
           "errors": [...]
         }
     """
@@ -118,14 +121,38 @@ def import_products_from_extension(products_data: List[dict], trigger_ai: bool =
 
         db.commit()
 
-        return {
+        from app.services.workflow_state import evaluate_product
+
+        workflows = []
+        for product_id in product_ids:
+            imported_product = db.query(Product).filter(Product.id == product_id).first()
+            if not imported_product:
+                continue
+            workflows.append({
+                "product_id": product_id,
+                "workflow": evaluate_product(imported_product).to_dict(),
+            })
+
+        response = {
             "success": True,
             "total": len(products_data),
             "success_count": len(product_ids),
             "product_ids": product_ids,
             "ai_pending": True,
+            "ai_completed": False,
+            "workflows": workflows,
             "errors": errors,
         }
+        if len(workflows) == 1:
+            response["workflow"] = workflows[0]["workflow"]
+            response["next_action"] = workflows[0]["workflow"]["next_action"]
+        elif workflows:
+            response["next_action"] = {
+                "key": "batch_ai_complete",
+                "label": "批量 AI 优化",
+                "path": "/products",
+            }
+        return response
     except Exception as e:
         db.rollback()
         return {"success": False, "error": str(e), "total": len(products_data), "success_count": 0}

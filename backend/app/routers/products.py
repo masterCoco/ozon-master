@@ -7,6 +7,7 @@ from typing import Optional
 from app.database import get_db
 from app.models import Product
 from app.schemas import ProductCreate, ProductUpdate, ProductResponse, ProductListResponse
+from app.services.workflow_state import evaluate_product
 
 router = APIRouter(prefix="/api/products", tags=["商品管理"])
 
@@ -35,6 +36,7 @@ def _to_response(p: Product):
         d["images"] = []
     if not d.get("skus"):
         d["skus"] = []
+    d["workflow"] = evaluate_product(p).to_dict()
     return d
 
 
@@ -66,6 +68,15 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
     if not product:
         raise HTTPException(status_code=404, detail="商品不存在")
     return _to_response(product)
+
+
+@router.get("/{product_id}/workflow")
+def get_product_workflow(product_id: int, db: Session = Depends(get_db)):
+    """Return the canonical workflow snapshot for one product."""
+    product = db.query(Product).filter(Product.id == product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="商品不存在")
+    return evaluate_product(product).to_dict()
 
 
 @router.post("", response_model=ProductResponse)

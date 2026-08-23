@@ -17,6 +17,7 @@ import base64
 import hashlib
 from app.database import SessionLocal
 from app.models import Product, Settings
+from app.services.workflow_state import evaluate_product
 
 
 # 中俄属性名对照表（1688 规格中文键 → 候选 Ozon 俄文属性名）
@@ -179,6 +180,7 @@ async def complete_product_ai(product_id: int) -> dict:
             "product_id": product_id,
             "steps": steps,
             "ai_status": product.ai_status,
+            "workflow": evaluate_product(product).to_dict(),
         }
     except Exception as e:
         db.rollback()
@@ -189,10 +191,16 @@ async def complete_product_ai(product_id: int) -> dict:
             if p:
                 p.ai_status = "failed"
                 db2.commit()
+                workflow = evaluate_product(p).to_dict()
+            else:
+                workflow = None
             db2.close()
         except Exception:
-            pass
-        return {"success": False, "error": str(e), "product_id": product_id}
+            workflow = None
+        response = {"success": False, "error": str(e), "product_id": product_id}
+        if workflow:
+            response["workflow"] = workflow
+        return response
     finally:
         db.close()
 
@@ -676,16 +684,29 @@ async def auto_pipeline(product_id: int) -> dict:
       "ready_check": {...}
     }
     """
+    steps = []
+
     # Step 1: AI 补全
     ai_result = await complete_product_ai(product_id)
+    steps.append({
+        "name": "ai_complete",
+        "success": bool(ai_result.get("success")),
+        "detail": ai_result.get("error") or ai_result.get("ai_status", "completed"),
+    })
 
     # Step 2: 图片 OSS 迁移
     image_oss_result = None
     try:
         from app.services.image_pipeline import process_product_images
         image_oss_result = await process_product_images(product_id)
+        steps.append({
+            "name": "images_oss",
+            "success": bool(image_oss_result.get("success", True)),
+            "detail": image_oss_result.get("error") or "completed",
+        })
     except Exception as e:
         image_oss_result = {"success": False, "error": str(e)[:200]}
+        steps.append({"name": "images_oss", "success": False, "detail": image_oss_result["error"]})
 
     # Step 3: 图片生成（如果图片不足 3 张）
     image_gen_result = None
@@ -698,8 +719,14 @@ async def auto_pipeline(product_id: int) -> dict:
                 image_gen_result = await _auto_generate_images(product, db)
             else:
                 image_gen_result = {"skipped": True, "reason": f"已有 {img_count} 张图片"}
+            steps.append({
+                "name": "generate_images",
+                "success": bool(image_gen_result.get("success", image_gen_result.get("skipped", False))),
+                "detail": image_gen_result.get("error") or image_gen_result.get("reason") or "completed",
+            })
     except Exception as e:
         image_gen_result = {"success": False, "error": str(e)[:200]}
+        steps.append({"name": "generate_images", "success": False, "detail": image_gen_result["error"]})
     finally:
         db.close()
 
@@ -710,41 +737,46 @@ async def auto_pipeline(product_id: int) -> dict:
         ready = False
         ready_score = 0
         ready_check = {}
+        workflow = None
         if product:
-            checks = {
-                "title_ru": bool(product.title_ru),
-                "price_rub": bool(product.price_rub and product.price_rub > 0),
-                "description_ru": bool(product.description_ru),
-                "keywords": bool(product.keywords),
-                "ozon_type_id": bool(product.ozon_type_id),
-                "barcode": bool(product.barcode),
-                "images": bool(product.images and len(product.images) >= 1),
-                "weight_kg": bool(product.weight_kg and product.weight_kg > 0),
+            workflow = evaluate_product(product)
+            ready = workflow.can_submit_listing
+            blocker_count = len(workflow.blockers)
+            ready_score = 100 if ready else max(0, 100 - blocker_count * 20)
+            ready_check = {
+                "stage": workflow.stage,
+                "blockers": workflow.blockers,
+                "warnings": workflow.warnings,
+                "ai_status": product.ai_status,
             }
-            ready_check = {**checks, "ai_status": product.ai_status}
-            passed = sum(1 for v in checks.values() if v)
-            ready_score = round(passed / len(checks) * 100)
-            ready = passed == len(checks)
 
             # 就绪度高则标记 ready 状态
             if ready and product.status == "optimized":
                 product.status = "ready"
                 db.commit()
+                workflow = evaluate_product(product)
     finally:
         db.close()
 
+    workflow_dict = workflow.to_dict() if workflow else ai_result.get("workflow")
+    next_action = (workflow_dict or {}).get("next_action", {"key": "retry", "label": "重试"})
+    if next_action.get("key") == "ai_workbench":
+        next_action = {**next_action, "path": f"/ai-workbench?pid={product_id}"}
+    elif next_action.get("key") == "listing_review":
+        next_action = {**next_action, "path": f"/listing?product_id={product_id}"}
+
     return {
-        "success": ai_result.get("success", False),
+        "success": bool(ai_result.get("success")) and all(step["success"] for step in steps),
         "product_id": product_id,
-        "ai_result": {
-            "ai_status": ai_result.get("ai_status"),
-            "steps": ai_result.get("steps", []),
-        },
+        "steps": steps,
+        "ai_result": ai_result,
         "image_oss_result": image_oss_result,
         "image_gen_result": image_gen_result,
         "ready": ready,
         "ready_score": ready_score,
         "ready_check": ready_check,
+        "workflow": workflow_dict,
+        "next_action": next_action,
     }
 
 
