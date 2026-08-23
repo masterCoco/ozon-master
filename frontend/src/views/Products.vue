@@ -51,7 +51,7 @@
 
         <!-- 状态区 -->
         <div class="card-status">
-          <span :class="['status-tag', statusClass(p.status)]">{{ statusLabel(p.status) }}</span>
+          <span :class="['status-tag', statusClass(p.status, p.workflow)]">{{ workflowLabel(p) }}</span>
           <span :class="['attr-tag', attrFilled(p) ? 'filled' : 'empty']">{{ attrFilled(p) ? '属性已填' : '属性待补' }}</span>
         </div>
 
@@ -60,8 +60,11 @@
           <div class="pipe-steps">
             <span v-for="s in productSteps(p)" :key="s.key" :class="['pipe-dot', s.done ? 'done' : '']">{{ s.label }}</span>
           </div>
-          <button v-if="!nextStep(p).done" class="pipe-next" @click="$router.push(nextStep(p).path)">{{ nextStep(p).label }}</button>
+          <button v-if="!nextStep(p).done" class="pipe-next" @click="runNextAction(p)">{{ nextStep(p).label }}</button>
           <span v-else class="pipe-complete">已完成</span>
+          <div v-if="p.workflow?.blockers?.length" class="workflow-blockers">
+            {{ p.workflow.blockers.slice(0, 2).join('；') }}
+          </div>
         </div>
 
         <!-- 富内容 -->
@@ -74,11 +77,10 @@
         <!-- 操作 -->
         <div class="card-actions">
           <div class="action-primary">
-            <button @click="$router.push('/listing?product_id=' + p.id)" class="btn-go">上架</button>
+            <button v-if="!nextStep(p).done" @click="runNextAction(p)" class="btn-go">{{ nextStep(p).label }}</button>
             <button @click="autoPipeline(p.id)" class="btn-pipe" :disabled="pipelineLoading === p.id">流水线</button>
           </div>
           <div class="action-secondary">
-            <button @click="$router.push(`/ai-workbench?pid=${p.id}`)" class="btn-link">优化</button>
             <button @click="openSkuManager(p)" class="btn-link">SKU</button>
             <button @click="$router.push('/ozon-attributes/' + p.id)" class="btn-link">属性</button>
             <button @click="deleteProduct(p.id)" class="btn-link btn-del">删除</button>
@@ -582,16 +584,13 @@ export default {
       try {
         const res = await axios.post(`/api/products/${id}/auto-pipeline`)
         const d = res.data
-        const missing = Object.entries(d.ready_check || {})
-          .filter(([k, v]) => !v && k !== 'ai_status')
-          .map(([k]) => k).join(', ')
+        const blockers = d.workflow?.blockers || d.ready_check?.blockers || []
         if (d.ready) {
           toast.success(`流水线完成！就绪度 ${d.ready_score}%，可直接上架。`)
         } else {
-          // 文案优化：避免"完成"和"未完全"打架
-          toast.warning(`AI 补全已执行（就绪度 ${d.ready_score}%）。缺失字段：${missing || '无'}。可到商品列表手动补充。`)
+          toast.warning(`AI 补全已执行（就绪度 ${d.ready_score}%）。${blockers.length ? '待处理：' + blockers.join('；') : '请查看下一步动作。'}`)
         }
-        this.loadProducts()
+        await this.loadProducts()
       } catch (e) {
         toast.error('流水线失败: ' + (e.response?.data?.error || e.message))
       }
@@ -610,18 +609,27 @@ export default {
       }
     },
     async batchOptimize() {
+      if (!this.selectedIds.length) return
       try {
-        await axios.post('/api/ai/batch-optimize', { product_ids: this.selectedIds })
+        await axios.post('/api/products/batch-ai-complete', { product_ids: this.selectedIds })
         toast.success('批量优化已启动！')
-        this.loadProducts()
-      } catch (e) { toast.error('批量优化失败') }
+        await this.loadProducts()
+      } catch (e) { toast.error('批量优化失败：' + (e.response?.data?.error || e.message)) }
     },
     async batchList() {
+      if (!this.selectedIds.length) return
+      const selected = this.products.filter(p => this.selectedIds.includes(p.id))
+      const blocked = selected.filter(p => !p.workflow?.can_submit_listing)
+      if (blocked.length) {
+        const details = blocked.map(p => `${p.id}: ${(p.workflow?.blockers || ['尚未就绪']).join('、')}`)
+        toast.warning('以下商品暂不能批量上架：' + details.join('；'))
+        return
+      }
       try {
         await axios.post('/api/listing/batch', { product_ids: this.selectedIds })
         toast.success('批量上架已启动！')
-        this.loadProducts()
-      } catch (e) { toast.error('批量上架失败') }
+        await this.loadProducts()
+      } catch (e) { toast.error('批量上架失败：' + (e.response?.data?.error || e.message)) }
     },
     async listProduct(id) {
       try {
@@ -648,13 +656,17 @@ export default {
       const s = p.rich_content_status
       return s !== 'uploading' && s !== 'audit' && s !== 'passed'
     },
-    statusClass(status) {
+    statusClass(status, workflow) {
       const map = { draft: 'badge-gray', ready: 'badge-teal', optimized: 'badge-blue', listed: 'badge-green' }
-      return map[status] || 'badge-gray'
+      const stageMap = { imported: 'badge-gray', optimizing: 'badge-yellow', failed: 'badge-red', review: 'badge-teal', listing_pending: 'badge-yellow' }
+      return stageMap[workflow?.stage] || map[status] || 'badge-gray'
     },
     statusLabel(status) {
       const map = { draft: '待优化', ready: '就绪', optimized: '已优化', listed: '已上架', archived: '已归档' }
       return map[status] || status
+    },
+    workflowLabel(p) {
+      return p.workflow?.label || this.statusLabel(p.status)
     },
     richStatusClass(p) {
       const s = p.rich_content_status || 'empty'
@@ -680,9 +692,13 @@ export default {
     },
     // 当前商品在主流程（优化→生图→上架）里走到哪了
     productSteps(p) {
-      const optimized = p.ai_status === 'done' || p.status === 'optimized' || p.status === 'listed'
-      const imaged = Array.isArray(p.images) && p.images.some((im) => im && im.source === 'ai')
-      const listed = p.status === 'listed' || p.listing_status === 'success'
+      const stage = p.workflow?.stage
+      const optimized = stage
+        ? !['imported', 'optimizing', 'failed'].includes(stage)
+        : (p.ai_status === 'done' || p.status === 'optimized' || p.status === 'listed')
+      const imaged = ['image_ready', 'review', 'listing_pending', 'listed'].includes(stage)
+        || (Array.isArray(p.images) && p.images.length > 0)
+      const listed = stage === 'listed' || p.status === 'listed' || p.listing_status === 'success'
       return [
         { key: 'optimized', label: '优化', done: optimized },
         { key: 'imaged', label: '生图', done: imaged },
@@ -691,6 +707,16 @@ export default {
     },
     // 这件商品下一步该去哪（新手引导核心）
     nextStep(p) {
+      if (p.workflow?.next_action) {
+        const action = p.workflow.next_action
+        const done = p.workflow.stage === 'listed' || action.key === 'none'
+        return {
+          label: action.label || '查看下一步',
+          path: action.path || null,
+          key: action.key,
+          done,
+        }
+      }
       const next = this.productSteps(p).find((s) => !s.done)
       if (!next) return { label: '已完成', done: true, path: null }
       const map = {
@@ -699,6 +725,23 @@ export default {
         listed:  { label: '去上架', path: '/listing?product_id=' + p.id },
       }
       return { ...map[next.key], done: false }
+    },
+    runNextAction(p) {
+      const next = this.nextStep(p)
+      if (next.done) return
+      if (next.key === 'wait' || next.key === 'wait_listing') {
+        toast.info(next.label || '请稍候')
+        return
+      }
+      if (next.key === 'retry_ai' || next.key === 'ai_workbench') {
+        this.$router.push(`/ai-workbench?pid=${p.id}`)
+        return
+      }
+      if (next.key === 'listing_review') {
+        this.$router.push(`/listing?product_id=${p.id}`)
+        return
+      }
+      if (next.path) this.$router.push(next.path)
     },
     exportExcel() {
       const status = this.currentFilter === 'all' ? '' : this.currentFilter
@@ -1205,6 +1248,12 @@ export default {
 .pipe-complete { 
   font-size: 12px; color: #047857; font-weight: 700;
   display: flex; align-items: center; gap: 4px;
+}
+.workflow-blockers {
+  max-width: 180px;
+  color: #b45309;
+  font-size: 10px;
+  line-height: 1.4;
 }
 
 /* ===== 富内容 ===== */
