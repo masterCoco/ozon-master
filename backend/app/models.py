@@ -209,3 +209,29 @@ class CandidateProduct(Base):
         # 去重唯一键：同一关键词下同一 Ozon 商品只存一条（重扫=更新）
         UniqueConstraint("keyword_cn", "ozon_product_id", name="uq_candidate_kw_ozon"),
     )
+
+
+class ImageGenLog(Base):
+    """生图花费埋点（对账）：每次生图事件落库，区分真实生图 / 缓存复用 / 预检拦截 / 失败。
+
+    用途：让用户对「花了多少额度」有数、能定位最贵的一次，并证明缓存/预检确实省了钱。
+    """
+
+    __tablename__ = "image_gen_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    product_id = Column(Integer, index=True, comment="商品ID")
+    event_type = Column(String(30), comment="generate/cache_hit/precheck_block")
+    model = Column(String(50), comment="生图模型")
+    resolution = Column(String(10), comment="分辨率 1K/2K/4K")
+    size = Column(String(20), comment="尺寸")
+    fidelity = Column(String(20), comment="保真度")
+    use_reference = Column(Boolean, default=False, comment="是否图生图(有参考图)")
+    n_requested = Column(Integer, default=0, comment="请求张数")
+    n_generated = Column(Integer, default=0, comment="实际生成/复用张数")
+    cached_count = Column(Integer, default=0, comment="缓存复用张数")
+    duration_ms = Column(Integer, default=0, comment="耗时(毫秒)")
+    success = Column(Boolean, default=True, comment="是否成功")
+    error_type = Column(String(30), comment="错误类型: quota/invalid_param/timeout/auth/empty_title/no_reference/precheck")
+    error_msg = Column(String(500), comment="错误详情")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)

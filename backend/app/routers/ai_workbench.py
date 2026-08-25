@@ -12,6 +12,7 @@
 
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Optional, List
 from fastapi import APIRouter, Depends, Request
@@ -108,7 +109,9 @@ class GenerateImageRequest(BaseModel):
     # 真实度与一致性质检（PM 阶段2）
     fidelity: str = "balanced"   # strict=像素级还原 / balanced / creative=允许场景演绎
     verify: bool = False         # 生成后用视觉模型校验"是否同一件产品"
-    min_score: int = 60          # 低于该分视为失真, listing 模式会按修正建议自动重生成一次
+    min_score: int = 60          # 低于该分视为失真, listing 模式会按修正建议自动重生成
+    max_retries: int = 1         # 不达标时最多重生成次数(默认1=一次重试；提高可提升通过率但增加额度)
+    force: bool = False          # True=忽略本地缓存强制重新生图；False=同参数命中缓存则复用(省额度)
 
 
 class VerifyImageRequest(BaseModel):
@@ -139,6 +142,16 @@ class WorkbenchStateRequest(BaseModel):
     copywriting: Optional[dict] = None
     tags: Optional[List[dict]] = None
     img_prompt: Optional[str] = None
+    # 08 生图参数：切商品/刷新后恢复，避免重新选模型/尺寸/保真度/数量（None=未保存则不覆盖默认）
+    img_model: Optional[str] = None
+    img_size: Optional[str] = None
+    img_fidelity: Optional[str] = None
+    img_count: Optional[int] = None
+    img_verify: Optional[bool] = None
+    selected_scene: Optional[int] = None
+    keywords: Optional[List[dict]] = None
+    img_overlay_enabled: Optional[bool] = None
+    img_overlay_custom: Optional[str] = None
 
 
 def _default_workbench_state() -> dict:
@@ -150,6 +163,17 @@ def _default_workbench_state() -> dict:
         "copywriting": None,
         "tags": [],
         "img_prompt": "",
+        # 08 生图参数默认值统一为 None，只在「确实保存过」时才回载，
+        # 避免新商品被默认值覆盖掉系统设置里配置的默认生图模型。
+        "img_model": None,
+        "img_size": None,
+        "img_fidelity": None,
+        "img_count": None,
+        "img_verify": None,
+        "selected_scene": None,
+        "keywords": [],
+        "img_overlay_enabled": None,
+        "img_overlay_custom": "",
     }
 
 
@@ -216,6 +240,51 @@ async def health_check(db: Session = Depends(get_db)):
         "opus": health,
         "has_api_key": bool(cfg.get("opus_api_key")),
         "base_url": cfg.get("opus_base_url", "(default)"),
+    }
+
+
+@router.get("/cost-report")
+async def cost_report(product_id: int, db: Session = Depends(get_db)):
+    """生图花费对账：区分真实生图(花钱) / 缓存复用(省钱) / 预检拦截(省下) / 失败(额度等)。"""
+    from app.models import ImageGenLog
+    rows = db.query(ImageGenLog).filter(ImageGenLog.product_id == product_id).order_by(ImageGenLog.created_at.asc()).all()
+    gen_events = [r for r in rows if r.event_type == "generate"]
+    cache_hits = [r for r in rows if r.event_type == "cache_hit"]
+    precheck = [r for r in rows if r.event_type == "precheck_block"]
+    failed = [r for r in rows if (not r.success) and r.event_type != "precheck_block"]
+    quota = [r for r in rows if (r.error_type == "quota") or ("额度不足" in (r.error_msg or ""))]
+    generate_images = sum(r.n_generated for r in gen_events)
+    cache_saved = sum(r.cached_count for r in cache_hits)
+    last = rows[-1] if rows else None
+    last_dur = last.duration_ms if last else None
+    has_spent = any(r.success for r in gen_events)
+    parts = []
+    if gen_events:
+        parts.append(f"真实生图 {len(gen_events)} 次 / 共 {generate_images} 张")
+    if cache_hits:
+        parts.append(f"缓存复用 {len(cache_hits)} 次 / 省 {cache_saved} 张")
+    if precheck:
+        parts.append(f"预检拦截 {len(precheck)} 次(未花额度)")
+    if failed:
+        parts.append(f"失败 {len(failed)} 次")
+    msg = "；".join(parts) if parts else "暂无生图记录"
+    if quota:
+        msg += f"；⚠ 检测到 {len(quota)} 次额度耗尽，请充值 visionary 后重试"
+    return {
+        "success": True,
+        "product_id": product_id,
+        "total_events": len(rows),
+        "generate_events": len(gen_events),
+        "generate_images": generate_images,
+        "cache_hits": len(cache_hits),
+        "cache_saved_images": cache_saved,
+        "precheck_blocks": len(precheck),
+        "failed_events": len(failed),
+        "quota_exhausted_hits": len(quota),
+        "last_duration_ms": last_dur,
+        "last_event_at": last.created_at.isoformat() if last and last.created_at else None,
+        "has_spent": has_spent,
+        "message": msg,
     }
 
 
@@ -320,8 +389,12 @@ async def ai_copywriting(req: CopywritingRequest, db: Session = Depends(get_db))
             keywords=req.keywords,
             style=req.style,
         )
-        logger.info(f"文案生成返回: title_cn={bool(result.get('title_cn'))}, desc_cn={bool(result.get('desc_cn'))}")
-        return {"success": True, **result}
+        # 俄文标题合规校验（零成本质量门）
+        from app.services.title_validator import validate_title_ru
+        title_check = validate_title_ru(result.get("title_ru") or "")
+        logger.info(f"文案生成返回: title_cn={bool(result.get('title_cn'))}, "
+                    f"desc_cn={bool(result.get('desc_cn'))}, title_ru_level={title_check['level']}")
+        return {"success": True, "title_validation": title_check, **result}
     except Exception as e:
         logger.error(f"文案生成失败: {e}")
         return {"success": False, "error": str(e)[:300]}
@@ -343,6 +416,83 @@ async def ai_tags(req: TagsRequest, db: Session = Depends(get_db)):
     except Exception as e:
         logger.error(f"标签生成失败: {e}")
         return {"success": False, "error": str(e)[:300]}
+
+
+def _parse_analysis_to_attributes(image_analysis: dict) -> dict:
+    """从 04 图片分析结果抽取可映射到 Ozon 类目属性的候选值（纯本地、零额度）。
+
+    image_analysis 结构:
+      { features: [str...], target_audience: [str...], style_tags: [str...],
+        description: str, seed_prompt: str }
+    features 多为中文「材质：不锈钢」这类键值串，这里尽量解析出 material/color/size/style。
+    """
+    if not isinstance(image_analysis, dict):
+        return {}
+    out = {
+        "material": None,
+        "color": None,
+        "size": None,
+        "style": None,
+        "audience": None,
+        "description": image_analysis.get("description") or "",
+    }
+    # 键值解析：支持「材质：X」「材质:X」「材质 X」
+    patterns = {
+        "material": ["材质", "材料", "用料"],
+        "color": ["颜色", "色彩", "配色"],
+        "size": ["尺寸", "规格", "大小", "长宽高"],
+        "style": ["风格", "款式"],
+    }
+    feats = image_analysis.get("features") or []
+    if isinstance(feats, list):
+        for f in feats:
+            if not isinstance(f, str):
+                continue
+            for key, kws in patterns.items():
+                if out[key]:
+                    continue
+                for kw in kws:
+                    m = re.search(rf"{kw}\s*[:：]?\s*(.+)", f)
+                    if m:
+                        out[key] = m.group(1).strip().strip("。；;，,")
+                        break
+    # style / audience 兜底：用风格标签 / 人群列表第一条
+    if not out["style"] and image_analysis.get("style_tags"):
+        tags = image_analysis["style_tags"]
+        if isinstance(tags, list) and tags:
+            out["style"] = tags[0]
+    if image_analysis.get("target_audience"):
+        aud = image_analysis["target_audience"]
+        if isinstance(aud, list) and aud:
+            out["audience"] = aud[0]
+    return out
+
+
+def _merge_analysis_into_ozon_attributes(product, image_analysis) -> bool:
+    """把图片分析的语义信息沉淀进 product.ozon_attributes。
+
+    - 始终写入 oa['ai_suggested']（非破坏性合并：用户已填的 key 不覆盖），
+      供上架页属性编辑器展示「AI 建议」并一键采纳。
+    - 真·attr_id 映射依赖类目属性 schema（需在上架页「刷新类目属性」拉取 Ozon schema
+      后才能按属性名匹配 attr_id），本函数不触发外部调用、零额度、零副作用。
+    """
+    candidates = _parse_analysis_to_attributes(image_analysis)
+    if not candidates:
+        return False
+    oa = product.ozon_attributes
+    if not isinstance(oa, dict):
+        oa = {}
+    oa = dict(oa)  # 新建引用，确保 SQLAlchemy 检测变更并落库
+    suggested = oa.get("ai_suggested")
+    if not isinstance(suggested, dict):
+        suggested = {}
+    for k, v in candidates.items():
+        # 只补空位：用户已采纳/已手填的 key 不覆盖
+        if v and (k not in suggested or not suggested.get(k)):
+            suggested[k] = v
+    oa["ai_suggested"] = suggested
+    product.ozon_attributes = oa
+    return True
 
 
 @router.post("/save-to-product")
@@ -395,9 +545,14 @@ async def save_to_product(req: SaveToProductRequest, db: Session = Depends(get_d
     if req.image_analysis:
         product.image_analysis = req.image_analysis
         written.append("image_analysis")
+        # 图片分析 → Ozon 属性建议（非破坏性写入 ozon_attributes.ai_suggested，
+        # 上架页属性编辑器可一键采纳材质/颜色/尺寸/风格，避免重复录入）
+        if _merge_analysis_into_ozon_attributes(product, req.image_analysis):
+            written.append("ozon_attributes(ai_suggested)")
 
-    # TODO(后续增强): 把 image_analysis.features 中的材质/颜色等语义信息，
-    # 结合 get_ozon_attributes 返回的 schema 映射到 product.ozon_attributes。
+    # 注：image_analysis.features → Ozon attr_id 的精确映射依赖类目属性 schema
+    # （需在上架页「刷新类目属性」拉取 Ozon schema 后，按属性名匹配 attr_id 写入 mapped）。
+    # 本端点已先把解析出的材质/颜色/尺寸/风格沉淀为 oa['ai_suggested']，属持久化可用结果。
 
     # P1-3：保存时若缺失 Ozon 类目（type_id），自动 suggest-category 本地补全。
     # 仅补全类目，不覆盖已存在的类目；属性映射仍需 AI 补全/手动（依赖 Ozon API）。
@@ -435,9 +590,16 @@ async def save_to_product(req: SaveToProductRequest, db: Session = Depends(get_d
 
     db.commit()
     workflow = evaluate_product(product).to_dict()
+    from app.services.title_validator import validate_title_ru
+    title_check = validate_title_ru(title_ru) if title_ru else None
+    oa_suggested = None
+    if isinstance(product.ozon_attributes, dict):
+        oa_suggested = product.ozon_attributes.get("ai_suggested")
     return {
         "success": True,
         "written": written,
+        "title_validation": title_check,
+        "ozon_attribute_suggestions": oa_suggested,
         "message": f"已写入 {len(written)} 个字段到商品 #{req.product_id}",
         "workflow": workflow,
     }
@@ -489,10 +651,12 @@ async def generate_image(req: GenerateImageRequest, db: Session = Depends(get_db
         fidelity=req.fidelity,
         verify=req.verify,
         min_score=req.min_score,
+        max_retries=req.max_retries,
+        force=req.force,
     )
     logger.info(
         f"[生图-listing] product={req.product_id} fidelity={req.fidelity} "
-        f"verify={req.verify} generated={res.get('generated')}/{res.get('expected')} qc={res.get('qc')}"
+        f"verify={req.verify} max_retries={req.max_retries} generated={res.get('generated')}/{res.get('expected')} qc={res.get('qc')}"
     )
     return res
 

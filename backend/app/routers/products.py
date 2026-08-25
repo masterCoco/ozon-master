@@ -115,17 +115,32 @@ def delete_product(product_id: int, db: Session = Depends(get_db)):
 
 @router.get("/stats/summary")
 def product_stats(db: Session = Depends(get_db)):
-    total = db.query(Product).count()
-    draft = db.query(Product).filter(Product.status == "draft").count()
-    ready = db.query(Product).filter(Product.status == "ready").count()
-    optimized = db.query(Product).filter(Product.status == "optimized").count()
-    listed = db.query(Product).filter(Product.status == "listed").count()
+    products = db.query(Product).all()
+    total = len(products)
+    workflow_counts = {
+        "imported": 0,
+        "optimizing": 0,
+        "optimized": 0,
+        "review": 0,
+        "listing_pending": 0,
+        "listed": 0,
+        "failed": 0,
+    }
+    for product in products:
+        stage = evaluate_product(product).stage
+        if stage in workflow_counts:
+            workflow_counts[stage] += 1
+    draft = workflow_counts["imported"]
+    ready = workflow_counts["review"]
+    optimized = workflow_counts["optimized"]
+    listed = workflow_counts["listed"]
     return {
         "total": total,
         "draft": draft,
         "ready": ready,
         "optimized": optimized,
-        "listed": listed
+        "listed": listed,
+        "workflow": workflow_counts,
     }
 
 
@@ -357,6 +372,79 @@ def _settings_dict(db: Session) -> dict:
     return {s.key: s.value for s in db.query(Settings).all()}
 
 
+# AI 工作台图片分析 → Ozon 属性建议的字段映射（英文 key → 候选 Ozon 属性俄文名）
+# 仅用于把 ai_suggested 匹配到当前类目属性，供上架页「一键采纳」。纯本地、零额度。
+_AI_SUGGEST_FIELD_MAP = {
+    "material": {"zh": "材质", "ozon_names": ["Материал", "Материалы"]},
+    "color":    {"zh": "颜色", "ozon_names": ["Цвет", "Цвет товара"]},
+    "size":     {"zh": "尺寸", "ozon_names": ["Размер", "Размер товара"]},
+    "style":    {"zh": "风格", "ozon_names": ["Стиль"]},
+    "audience": {"zh": "适用人群", "ozon_names": ["Назначение", "Для кого", "Тип товара"]},
+    # description 不是类目属性，而是商品描述字段，单独处理
+}
+
+
+def _build_ai_suggestions(attributes: list, oa: dict) -> list:
+    """把 product.ozon_attributes.ai_suggested（图片分析沉淀的语义）匹配到当前类目属性，
+    返回可「一键采纳」的建议列表。纯本地、零额度。
+
+    返回项: { key, zh, value, attr_id, attr_name, type, matched, hint? }
+      - matched=True  → 命中类目属性，前端可直接把钱填进该属性；
+      - matched=False → 当前类目无对应属性或为商品描述，仅供用户参考。
+    """
+    if not isinstance(oa, dict):
+        return []
+    suggested = oa.get("ai_suggested")
+    if not isinstance(suggested, dict):
+        return []
+    name_to_attr = {a.get("name", ""): a for a in (attributes or [])}
+    result = []
+    for key, meta in _AI_SUGGEST_FIELD_MAP.items():
+        value = suggested.get(key)
+        if not value:
+            continue
+        matched_attr = None
+        for cand in meta["ozon_names"]:
+            if cand in name_to_attr:
+                matched_attr = name_to_attr[cand]
+                break
+        if matched_attr:
+            result.append({
+                "key": key,
+                "zh": meta["zh"],
+                "value": value,
+                "attr_id": matched_attr.get("id"),
+                "attr_name": matched_attr.get("name", ""),
+                "type": matched_attr.get("type"),
+                "matched": True,
+            })
+        else:
+            result.append({
+                "key": key,
+                "zh": meta["zh"],
+                "value": value,
+                "attr_id": None,
+                "attr_name": "",
+                "type": None,
+                "matched": False,
+                "hint": "当前类目无对应属性，仅供参考",
+            })
+    # description 单独作为商品描述建议
+    desc = suggested.get("description")
+    if desc:
+        result.append({
+            "key": "description",
+            "zh": "商品描述",
+            "value": desc,
+            "attr_id": None,
+            "attr_name": "",
+            "type": None,
+            "matched": False,
+            "hint": "建议填到商品描述字段（非类目属性）",
+        })
+    return result
+
+
 @router.get("/{product_id}/ozon-attributes")
 async def get_ozon_attributes(product_id: int, db: Session = Depends(get_db)):
     """获取商品可编辑的 Ozon 类目属性全貌
@@ -402,6 +490,7 @@ async def get_ozon_attributes(product_id: int, db: Session = Depends(get_db)):
         "attributes": norm_attrs,
         "groups": group_list,
         "complex_attributes": oa.get("complex_attributes") or [],
+        "ai_suggestions": _build_ai_suggestions(norm_attrs, oa),
         "completeness": {
             "required_total": len(req),
             "required_filled": len(req_filled),

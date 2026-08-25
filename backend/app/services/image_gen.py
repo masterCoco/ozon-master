@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
@@ -20,6 +21,19 @@ from app.models import Settings as SettingsModel
 from app.services.opus_client import MODEL_RESOLUTIONS, VISIONARY_MODELS
 
 logger = logging.getLogger(__name__)
+
+
+# ============================================================
+# 生图花费埋点（对账）：每次生图事件落库，区分真实生图 / 缓存复用 / 预检拦截
+# ============================================================
+def _log_gen_event(db, **fields):
+    """落库一次生图事件。失败仅告警，绝不影响主生图流程。"""
+    try:
+        from app.models import ImageGenLog
+        db.add(ImageGenLog(**fields))
+        db.commit()
+    except Exception as e:
+        logger.warning(f"[花费埋点] 写日志失败(已忽略): {e}")
 
 
 # ============================================================
@@ -507,7 +521,7 @@ def _get_uploader(db: Session):
 # ============================================================
 # 工具: 从商品已采集图里抽取参考图 URL (供 visionary 图生图)
 # ============================================================
-def _collect_reference_images(product, max_refs: int = 2) -> List[str]:
+def _collect_reference_images(product, max_refs: int = 3) -> List[str]:
     """取商品 images 中「非 AI 生成」的公开 URL 作为参考图 (最多 max_refs 张)
 
     1688 采集图带中文水印/防盗链, visionary 服务端拉取可能失败; 这里只做「提取」,
@@ -530,6 +544,38 @@ def _collect_reference_images(product, max_refs: int = 2) -> List[str]:
         if len(urls) >= max_refs:
             break
     return urls
+
+
+def _build_gen_signature(style_key, custom_prompt, custom_prompts, model, resolution, fidelity, size, reference_urls) -> str:
+    """生图参数签名：同签名视为『同一批图』，可复用缓存避免重复花额度。"""
+    import hashlib
+    parts = [
+        "v1", str(style_key or ""), str(custom_prompt or ""),
+        "|".join(str(p) for p in (custom_prompts or [])),
+        str(model or ""), str(resolution or ""), str(fidelity or ""), str(size or ""),
+        "|".join(sorted(str(r) for r in (reference_urls or []))),
+    ]
+    return hashlib.md5("::".join(parts).encode("utf-8")).hexdigest()[:12]
+
+
+def _find_cached_ai_images(product, sig: str, n: int) -> List[dict]:
+    """从 product.images 里找同签名、稳定(OSS)的已生成 AI 图，最多返回 n 张。"""
+    import json as _json
+    imgs = product.images or []
+    if isinstance(imgs, str):
+        try:
+            imgs = _json.loads(imgs)
+        except Exception:
+            imgs = []
+    if not isinstance(imgs, list):
+        return []
+    out = [
+        e for e in imgs
+        if isinstance(e, dict) and e.get("source") == "ai"
+        and e.get("gen_sig") == sig and not e.get("temp")
+        and str(e.get("url", "")).startswith("http")
+    ]
+    return out[:n]
 
 
 # ============================================================
@@ -744,13 +790,15 @@ async def generate_for_product(
     sku_id: Optional[str] = None,
     model: str = "gpt-image-2",
     use_reference: bool = True,
-    resolution: str = "1K",
+    resolution: str = "2K",
     optimize_chinese_text: bool = False,
     reference_images: Optional[List[str]] = None,
     size: str = "1024x1024",
     fidelity: str = "balanced",
     verify: bool = False,
     min_score: int = 60,
+    max_retries: int = 1,
+    force: bool = False,
 ) -> dict:
     """为商品生成一组 listing 图并上传 OSS、追加到 product.images
 
@@ -782,6 +830,28 @@ async def generate_for_product(
     except Exception:
         min_score = 60
 
+    # 花费埋点：记录本次生图事件（真实生图 / 缓存命中 / 预检拦截），用于后续对账
+    _t0 = time.time()
+
+    def _emit(event_type, n_generated=0, cached_count=0, success=True, error_type="", error_msg=""):
+        _log_gen_event(
+            db,
+            product_id=product_id,
+            event_type=event_type,
+            model=model,
+            resolution=resolution,
+            size=size,
+            fidelity=fidelity,
+            use_reference=bool(use_reference),
+            n_requested=n_images,
+            n_generated=n_generated,
+            cached_count=cached_count,
+            duration_ms=int((time.time() - _t0) * 1000),
+            success=success,
+            error_type=error_type,
+            error_msg=str(error_msg or "")[:500],
+        )
+
     uploader, err = _get_uploader(db)
     oss_available = uploader is not None
     if not oss_available:
@@ -790,6 +860,23 @@ async def generate_for_product(
     product = db.query(Product).filter(Product.id == product_id).first()
     if not product:
         return {"success": False, "error": f"商品 #{product_id} 不存在"}
+
+    # === 省钱护栏：生图前预检（放闸）===
+    # 痛点：标题为空 / 无参考图 时直接花额度生图，模型失去产品身份、自由发挥画成别的产品，钱白花。
+    _title_check = (product.title_ru or product.title_cn or "").strip()
+    if not _title_check:
+        _emit("precheck_block", success=False, error_type="empty_title", error_msg="标题为空被拦截，未花额度")
+        return {"success": False, "error":
+            "商品标题为空：请先在「营销文案」生成俄语标题（或填写中文标题）后再生图。"
+            "否则模型失去产品身份会画成别的产品，白白花额度。"}
+    # use_reference 但没有任何参考图 => 退化为纯文生图（画错品类），直接拦截
+    if use_reference and not reference_images:
+        _refs_check = _collect_reference_images(product)
+        if not _refs_check:
+            _emit("precheck_block", success=False, error_type="no_reference", error_msg="无参考图被拦截，未花额度")
+            return {"success": False, "error":
+                "未找到可用参考图：use_reference=true 但商品没有采集图，图生图将退化为纯文生图"
+                "导致产品被换掉、额度白花。请先采集商品图，或显式传 reference_images，或关闭 use_reference 用纯文生图。"}
 
     title_ru = product.title_ru or product.title_cn or "product"
     # 清洗后的标题仅用于「无参考图」的纯文生图兜底；有参考图时一律不进 prompt
@@ -860,7 +947,10 @@ async def generate_for_product(
             return None
 
     async def _gen_raw(idx: int, role: dict):
-        """生成单张图 + 可选一致性质检（不达标自动重生成一次）
+        """生成单张图 + 可选一致性质检（不达标按修正建议重生成，最多 max_retries 次）
+
+        重生成时把质检的具体偏差(issues)一并拼进修正指令，让模型有的放矢，
+        而非只依赖简短的 fix_prompt；多轮取一致性分数最高者。
 
         Returns: {"raw": url/b64 或 None, "qc": dict 或 None, "attempts": int}
         """
@@ -871,21 +961,56 @@ async def generate_for_product(
             return {"raw": raw, "qc": None, "attempts": 1}
 
         qc = await verify_consistency(db, verify_base, raw, product_title=title_ru)
-        if qc.get("ok") and qc.get("score", 0) < min_score:
+        best = {"raw": raw, "qc": qc, "score": qc.get("score", 0) if qc.get("ok") else 0}
+        attempts = 1
+        for attempt in range(1, max_retries + 1):
+            if not (qc.get("ok") and best["score"] < min_score):
+                break
+            # 修正指令 = 模型给的 fix_prompt + 质检列出的具体偏差(issues)，让重生成更精准
+            fix = qc.get("fix_prompt") or ""
+            issues = qc.get("issues") or []
+            if issues:
+                fix = (fix + " | Also strictly avoid these deviations from the reference: "
+                       + "; ".join(issues)).strip(" |")
             logger.info(
-                f"[QC] {role['role']} 一致性 {qc.get('score')} < {min_score}，"
-                f"按修正建议重生成一次：{(qc.get('fix_prompt') or '')[:120]}"
+                f"[QC] {role['role']} 一致性 {best['score']} < {min_score}，"
+                f"第 {attempt} 次按修正建议重生成：{fix[:160]}"
             )
-            retry_raw = await _call_model(
-                _compose_prompt(role, extra_fix=qc.get("fix_prompt") or ""), role["role"]
-            )
-            if retry_raw:
-                qc2 = await verify_consistency(db, verify_base, retry_raw, product_title=title_ru)
-                # 取分数更高的那次结果
-                if qc2.get("ok") and qc2.get("score", 0) >= qc.get("score", 0):
-                    return {"raw": retry_raw, "qc": qc2, "attempts": 2}
-                return {"raw": raw, "qc": qc, "attempts": 2}
-        return {"raw": raw, "qc": qc, "attempts": 1}
+            retry_raw = await _call_model(_compose_prompt(role, extra_fix=fix), role["role"])
+            if not retry_raw:
+                break
+            attempts += 1
+            qc2 = await verify_consistency(db, verify_base, retry_raw, product_title=title_ru)
+            if qc2.get("ok") and qc2.get("score", 0) > best["score"]:
+                best = {"raw": retry_raw, "qc": qc2, "score": qc2.get("score", 0)}
+                qc = qc2
+        return {"raw": best["raw"], "qc": best["qc"], "attempts": attempts}
+
+    # === 省钱护栏：同参数命中缓存则不重复生图 ===
+    # 同样商品 + 同样风格/参考图/模型/分辨率，上次已生成过稳定(OSS)图，直接复用，不花额度。
+    cache_sig = _build_gen_signature(
+        style_key, custom_prompt, custom_prompts, model, resolution, fidelity, size, reference_urls
+    )
+    if not force:
+        cached = _find_cached_ai_images(product, cache_sig, n_images)
+        if cached:
+            logger.info(f"[缓存命中] product={product_id} sig={cache_sig} 复用 {len(cached)} 张，跳过生图")
+            _emit("cache_hit", n_generated=len(cached), cached_count=len(cached), success=True)
+            return {
+                "success": True, "product_id": product_id,
+                "generated": len(cached), "expected": n_images,
+                "urls": [c["url"] for c in cached],
+                "images": [{"url": c["url"], "role": c.get("role"),
+                            "qc_score": c.get("qc_score"), "qc_verdict": c.get("qc_verdict"),
+                            "qc_issues": c.get("qc_issues") or []} for c in cached],
+                "style": style["name"], "model": model, "model_switched_from": model_switched_from,
+                "oss": oss_available, "used_reference": bool(reference_urls),
+                "reference_count": len(reference_urls), "fidelity": fidelity,
+                "verified": False, "qc": None, "total_images": len(product.images or []),
+                "cached": True,
+                "message": f"命中本地缓存，复用 {len(cached)} 张已生成图（未重复花额度）",
+                "error": "", "error_type": "", "error_detail": "", "hint": "",
+            }
 
     # 并行生成: 串行会 N×60s 超时挂死, 并行后总耗时≈单张
     gen_results = await asyncio.gather(*[_gen_raw(i, r) for i, r in enumerate(roles)])
@@ -952,7 +1077,8 @@ async def generate_for_product(
         for g in generated:
             if g["url"] in existing_urls:
                 continue
-            obj = {"url": g["url"], "source": "ai", "role": g.get("role"), "sku_id": sku_id}
+            obj = {"url": g["url"], "source": "ai", "role": g.get("role"), "sku_id": sku_id,
+                   "gen_sig": cache_sig}
             if g.get("qc_score") is not None:
                 obj["qc_score"] = g["qc_score"]
                 obj["qc_verdict"] = g.get("qc_verdict")
@@ -999,6 +1125,9 @@ async def generate_for_product(
         if failed:
             message += f"，{len(failed)} 张仍低于 {min_score} 分（建议改用严格档或换参考图重试）"
 
+    _emit("generate", n_generated=ok, success=ok > 0,
+          error_type=err_payload.get("error_type", "") if ok == 0 else "",
+          error_msg=message if ok == 0 else "")
     return {
         "success": ok > 0,
         "product_id": product_id,
@@ -1052,6 +1181,7 @@ async def generate_raw(
     fidelity: str = "balanced",
     verify: bool = False,
     min_score: int = 60,
+    max_retries: int = 1,
 ) -> dict:
     """自由文生图 / 图生图.
 

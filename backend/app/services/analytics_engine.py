@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 from app.models import Product, ListingRecord, OperationLog
 from app.services.profit_engine_v2 import calc_profit
+from app.services.workflow_state import evaluate_product
 
 
 def get_dashboard_analytics(db: Session, settings: dict) -> dict:
@@ -13,10 +14,32 @@ def get_dashboard_analytics(db: Session, settings: dict) -> dict:
 
     # 基础统计
     total = len(products)
-    draft_count = sum(1 for p in products if p.status == "draft")
-    optimized_count = sum(1 for p in products if p.status == "optimized")
-    listed_count = sum(1 for p in products if p.status == "listed")
-    archived_count = sum(1 for p in products if p.status == "archived")
+    workflow_counts = {
+        "imported": 0,
+        "optimizing": 0,
+        "optimized": 0,
+        "review": 0,
+        "listing_pending": 0,
+        "listed": 0,
+        "failed": 0,
+    }
+    draft_count = 0
+    optimized_count = 0
+    listed_count = 0
+    archived_count = 0
+
+    for p in products:
+        if p.status == "archived":
+            archived_count += 1
+        workflow = evaluate_product(p)
+        if workflow.stage in workflow_counts:
+            workflow_counts[workflow.stage] += 1
+        if workflow.stage == "imported":
+            draft_count += 1
+        elif workflow.stage == "optimized":
+            optimized_count += 1
+        elif workflow.stage == "listed":
+            listed_count += 1
 
     # 利润分析 — v2 公式
     total_profit_rub = 0.0
@@ -67,8 +90,8 @@ def get_dashboard_analytics(db: Session, settings: dict) -> dict:
     # 运营漏斗
     funnel = [
         {"stage": "已采集", "count": total, "color": "#6366f1"},
-        {"stage": "待优化", "count": draft_count, "color": "#f59e0b"},
-        {"stage": "已优化", "count": optimized_count, "color": "#3b82f6"},
+        {"stage": "待 AI", "count": draft_count, "color": "#f59e0b"},
+        {"stage": "待补字段", "count": optimized_count, "color": "#3b82f6"},
         {"stage": "已上架", "count": listed_count, "color": "#10b981"},
         {"stage": "已归档", "count": archived_count, "color": "#6b7280"},
     ]

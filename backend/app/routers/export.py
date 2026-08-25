@@ -47,7 +47,7 @@ def export_products(db: Session = Depends(get_db), status: str = Query(None)):
     ]
     
     status_map = {
-        "draft": "待优化", "optimized": "已优化",
+        "draft": "待 AI", "optimized": "待补字段",
         "listed": "已上架", "archived": "已归档"
     }
     

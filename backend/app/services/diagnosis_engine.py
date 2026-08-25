@@ -26,7 +26,7 @@ def diagnose_all_products(db: Session, settings: dict) -> dict:
                 "type": "missing_translation",
                 "message": "缺少俄语标题，买家无法理解商品",
                 "severity": "red",
-                "action": "前往AI优化页面生成俄语标题和描述",
+                "action": "前往 AI 工作台生成俄语标题和描述",
                 "action_url": "/ai",
             })
         
@@ -101,17 +101,17 @@ def diagnose_all_products(db: Session, settings: dict) -> dict:
                     "type": "stuck_draft",
                     "message": f"已入库{days_pending}天仍未优化，请及时处理",
                     "severity": "yellow",
-                    "action": "前往AI优化页面批量处理",
+                "action": "前往 AI 工作台批量处理",
                     "action_url": "/ai",
                 })
         
-        # 检查7: optimized很久没上架
+        # 检查7: 待补字段很久没上架
         if p.status == "optimized" and p.updated_at:
             days_optimized = (datetime.utcnow() - p.updated_at).days
             if days_optimized > 7:
                 issues.append({
                     "type": "not_listed",
-                    "message": f"已优化{days_optimized}天未上架，错失销售机会",
+                    "message": f"待补字段{days_optimized}天未上架，错失销售机会",
                     "severity": "yellow",
                     "action": "前往Ozon上架页面发布商品",
                     "action_url": "/listing",
@@ -185,8 +185,8 @@ def _count_issue_types(items: list) -> dict:
         "moderate_margin": "利润率偏低",
         "stale_listing": "长期未更新",
         "missing_images": "缺少图片",
-        "stuck_draft": "待优化积压",
-        "not_listed": "已优化未上架",
+        "stuck_draft": "待 AI 积压",
+        "not_listed": "待补字段未上架",
     }
     counter = Counter()
     for item in items:
