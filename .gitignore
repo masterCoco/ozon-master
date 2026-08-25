@@ -49,3 +49,5 @@ Thumbs.db
 .tmp/
 tmp_*.py
 outputs/
+.worktrees/
+worktrees/
