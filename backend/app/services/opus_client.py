@@ -19,6 +19,15 @@ from typing import Optional, List, Dict
 
 logger = logging.getLogger(__name__)
 
+# Pillow 用于「参考图过大时压缩」，避免静默丢弃后退化为文生图（失真主因）。
+# 后端 requirements.txt 已声明 Pillow；若运行环境未安装，则降级为「保留原 URL 直传」。
+try:
+    from PIL import Image
+    import io as _io
+    _HAS_PILLOW = True
+except Exception:  # pragma: no cover
+    _HAS_PILLOW = False
+
 # 默认配置 (可通过 init 覆盖; 也可用环境变量兜底, 便于本地不落库调试)
 # 2026-08-20: 文本中转站由 koozhan 切换到 wawapii.com (Claude 系列模型)
 DEFAULT_BASE_URL = os.getenv("OPUS_BASE_URL", "https://wawapii.com/v1")
@@ -284,16 +293,45 @@ class OpusClient:
                 return ref
             try:
                 data_uri = await _fetch_ref_as_datauri(ref)
-                # 体积护栏：参考图转 data URI 过大（> ~6MB）会超出 visionary 请求体上限，
-                # 导致提交成功但任务静默无图。此时放弃该参考（返回空），让本次生成退化为无参考，
-                # 而不是带着巨型 payload 白白失败。
+                # 体积护栏：参考图转 data URI 过大可能超出 visionary 请求体上限。
+                # 旧逻辑：直接返回 "" 丢弃 → 所有参考图都过大时退化为「纯文生图」，
+                # 模型完全不看产品、自由发挥改品类（实测 fail 45 分的主因之一）。
+                # 新逻辑：优先用 Pillow 压缩到长边≤1024 再编码；压缩不可用则保留原 URL 直传，
+                # 绝不静默丢弃（避免退化文生图）。
                 if len(data_uri) > 8_000_000:
-                    logger.warning(f"参考图 data URI 过大({len(data_uri)}B)，跳过该参考: {ref[:60]}")
-                    return ""
+                    compressed = _compress_reference_datauri(data_uri) if _HAS_PILLOW else None
+                    if compressed:
+                        logger.info(f"参考图过大({len(data_uri)}B)已压缩为 {len(compressed)}B: {ref[:40]}")
+                        return compressed
+                    logger.warning(f"参考图过大({len(data_uri)}B)且无法压缩，保留原 URL 直传(不丢弃): {ref[:60]}")
+                    return ref
                 return data_uri
             except Exception as e:
                 logger.warning(f"参考图下载失败，保留原URL继续尝试: {ref[:80]}... err={e}")
                 return ref
+
+        def _compress_reference_datauri(data_uri: str) -> Optional[str]:
+            """把过大的参考图 data URI 压缩到长边≤1024 的 JPEG，体积大幅缩小。
+
+            失败返回 None（调用方降级为「保留原 URL 直传」而非丢弃）。
+            """
+            try:
+                header, b64 = data_uri.split(",", 1)
+                raw = base64.b64decode(b64)
+                img = Image.open(_io.BytesIO(raw))
+                img = img.convert("RGB")  # JPEG 不支持透明/调色板，统一转 RGB
+                w, h = img.size
+                max_side = 1024
+                scale = min(1.0, max_side / max(w, h))
+                if scale < 1.0:
+                    img = img.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+                buf = _io.BytesIO()
+                img.save(buf, format="JPEG", quality=82)
+                out_b64 = base64.b64encode(buf.getvalue()).decode()
+                return f"data:image/jpeg;base64,{out_b64}"
+            except Exception as e:
+                logger.warning(f"参考图压缩失败: {e}")
+                return None
 
         if reference_images:
             reference_images = await asyncio.gather(*[_resolve_reference(r) for r in reference_images])
