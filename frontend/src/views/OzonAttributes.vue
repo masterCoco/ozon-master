@@ -22,6 +22,22 @@
 
     <div class="oa-body" v-if="!loading && attributes.length">
       <div class="oa-main">
+        <!-- AI 属性建议（来自图片分析，可一键采纳） -->
+        <div class="oa-ai" v-if="aiSuggestions.length">
+          <div class="oa-ai-title">AI 属性建议<span class="oa-ai-sub">来自图片分析 · 一键采纳</span></div>
+          <div class="oa-ai-item" v-for="s in aiSuggestions" :key="s.key">
+            <div class="oa-ai-info">
+              <span class="oa-ai-key">{{ s.zh }}</span>
+              <span class="oa-ai-val">{{ s.value }}</span>
+              <span class="oa-ai-attr" v-if="s.matched">→ {{ s.attr_name }}</span>
+            </div>
+            <div class="oa-ai-action">
+              <span class="oa-ai-hint" v-if="!s.matched">{{ s.hint }}</span>
+              <button v-else-if="isAdopted(s)" class="oa-ai-done" disabled>已采纳</button>
+              <button v-else class="oa-ai-adopt" @click="adoptSuggestion(s)">采纳</button>
+            </div>
+          </div>
+        </div>
         <div v-for="g in groups" :key="g.group_id" class="oa-group">
           <div class="oa-group-title">{{ zh(g.name) }}</div>
           <div v-for="attr in attrsByGroup(g.group_id)" :key="attr.id" class="oa-field" :class="{ 'oa-required-miss': attr.is_required && !hasValue(attr) }">
@@ -199,6 +215,8 @@ export default {
       newCatId: '',
       newTypeId: '',
       changing: false,
+      aiSuggestions: [],
+      adoptedKeys:  {},
     }
   },
   computed:  {
@@ -257,6 +275,9 @@ export default {
         this.completeness = d.completeness
         this.complexAttributes = d.complex_attributes || []
         this.complexJson = JSON.stringify(this.complexAttributes, null, 2)
+        // AI 工作台图片分析沉淀的属性建议（一键采纳）
+        this.aiSuggestions = (d.ai_suggestions || []).filter(s => s && s.value)
+        this.adoptedKeys = {}
         // 初始化 form：从 current 拷贝
         this.form = {}
         for (const a of d.attributes) {
@@ -349,6 +370,34 @@ export default {
         this.complexError = 'JSON 格式错误：' + e.message
       }
     },
+    isAdopted(s) {
+      if (this.adoptedKeys[s.key]) return true
+      // 用户已在该属性手填了值，也算已采纳
+      if (s.matched && s.attr_id != null) {
+        const a = this.attributes.find(x => x.id === s.attr_id)
+        if (a && this.hasValue(a)) return true
+      }
+      return false
+    },
+    adoptSuggestion(s) {
+      if (!s.matched || s.attr_id == null) return
+      const a = this.attributes.find(x => x.id === s.attr_id)
+      if (!a) return
+      if (a.type === 1) {
+        // 字典属性：预填搜索框，让用户从官方字典确认 value_id（避免误填非法值）
+        this.form[s.attr_id] = [{ value: s.value, value_id: null }]
+        this.openDropdown(s.attr_id)
+        this.searchText = s.value
+      } else {
+        // 文本/数字属性：直接回填
+        this.form[s.attr_id] = [{ value: s.value, value_id: null }]
+      }
+      this.$set(this.adoptedKeys, s.key, true)
+      this.recomputeCompleteness()
+      this.saveOk = true
+      this.saveErr = false
+      this.saveMsg = `已采纳 AI 建议「${s.zh}：${s.value}」，记得点「保存属性」落库`
+    },
     async save() {
       this.saving = true
       this.saveMsg = ''
@@ -427,6 +476,20 @@ export default {
 .oa-error { background: #ffffff; color: #c0392b; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
 .oa-body { display: grid; grid-template-columns: 1fr 380px; gap: 20px; align-items: start; }
 .oa-group { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+.oa-ai { background: linear-gradient(135deg, #eef4ff, #f7faff); border: 1px solid #d6e4ff; border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; }
+.oa-ai-title { font-weight: 600; font-size: 14px; color: #1f3a8a; margin-bottom: 8px; }
+.oa-ai-sub { font-weight: 400; font-size: 11.5px; color: #6b7fa3; margin-left: 6px; }
+.oa-ai-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px dashed #dbe6ff; }
+.oa-ai-item:first-of-type { border-top: none; }
+.oa-ai-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.oa-ai-key { font-size: 12.5px; font-weight: 600; color: #2f4a8a; background: #e0ebff; border-radius: 5px; padding: 2px 7px; }
+.oa-ai-val { font-size: 13px; color: #1f2937; }
+.oa-ai-attr { font-size: 11.5px; color: #6b7fa3; }
+.oa-ai-action { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.oa-ai-hint { font-size: 11.5px; color: #9aa3b2; }
+.oa-ai-adopt { background: #2f6fed; color: #fff; border: none; border-radius: 7px; padding: 5px 12px; font-size: 12.5px; cursor: pointer; }
+.oa-ai-adopt:hover { background: #2560d8; }
+.oa-ai-done { background: #e8f5ee; color: #2faf6a; border: 1px solid #bfe6cf; border-radius: 7px; padding: 5px 12px; font-size: 12.5px; cursor: default; }
 .oa-group-title { font-weight: 600; font-size: 14px; margin-bottom: 10px; color: #9ca3af; border-left: 3px solid #2f6fed; padding-left: 8px; }
 .oa-field { padding: 9px 0; border-bottom: 1px dashed #e5e7eb; }
 .oa-field:last-child { border-bottom: none; }

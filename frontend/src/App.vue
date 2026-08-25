@@ -75,14 +75,14 @@ export default {
           ],
         },
         {
-          title: '主流程（按 ①→⑤ 顺序操作）',
+          title: '主流程（按 ①→④，状态决定下一步）',
           items: [
-            { path: '/sourcing', label: '1688选品', stage: 1 },
+            { path: '/sourcing', label: '1688选品与采集', stage: 1 },
             { path: '/lightweight', label: '轻小件选品', stage: 1, sub: true },
-            { path: '/products', label: '商品库', stage: 2 },
-            { path: '/ai-workbench', label: 'AI工作台', stage: 3 },
+            { path: '/products', label: '商品库（已入库）', stage: 2 },
+            { path: '/ai-workbench', label: 'AI工作台（补全/生图）', stage: 3 },
             { path: '/image-to-image', label: '图改图', sub: true },
-            { path: '/listing', label: 'Ozon上架', stage: 4 },
+            { path: '/listing', label: '上架审核与提交', stage: 4 },
           ],
         },
         {

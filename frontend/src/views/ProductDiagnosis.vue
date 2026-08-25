@@ -31,7 +31,7 @@
         <div class="alert-item" v-for="item in redAlerts" :key="item.id">
           <div class="alert-header">
             <span class="alert-title">{{ item.title_cn }}</span>
-            <span class="status-tag" :class="'s-' + item.status">{{ statusMap[item.status] }}</span>
+            <span class="status-tag" :class="statusClassMap[item.status]">{{ statusMap[item.status] }}</span>
           </div>
           <div class="alert-body">
             <div class="alert-issue" v-for="(issue, j) in item.issues" :key="j" :class="issue.severity">
@@ -51,7 +51,7 @@
         <div class="alert-item" v-for="item in yellowAlerts" :key="item.id">
           <div class="alert-header">
             <span class="alert-title">{{ item.title_cn }}</span>
-            <span class="status-tag" :class="'s-' + item.status">{{ statusMap[item.status] }}</span>
+            <span class="status-tag" :class="statusClassMap[item.status]">{{ statusMap[item.status] }}</span>
           </div>
           <div class="alert-body">
             <div class="alert-issue" v-for="(issue, j) in item.issues" :key="j" :class="issue.severity">
@@ -70,7 +70,7 @@
       <div class="green-grid">
         <div class="green-item" v-for="item in greenItems" :key="item.id">
           <span class="gi-title">{{ item.title_cn }}</span>
-          <span class="status-tag" :class="'s-' + item.status">{{ statusMap[item.status] }}</span>
+          <span class="status-tag" :class="statusClassMap[item.status]">{{ statusMap[item.status] }}</span>
         </div>
       </div>
     </div>
@@ -94,7 +94,13 @@ export default {
       yellowAlerts: [],
       greenItems: [],
       issueStats:  {},
-      statusMap:  { draft: '待优化', optimized: '已优化', listed: '已上架', archived: '已归档' },
+      statusMap:  { draft: '待 AI', optimized: '待补字段', listed: '已上架', archived: '已归档' },
+      statusClassMap:  {
+        draft: 'status-draft',
+        optimized: 'status-fill-fields',
+        listed: 'status-listed',
+        archived: 'status-archived',
+      },
     }
   },
   async mounted() {
@@ -188,10 +194,10 @@ export default {
 .status-tag {
   padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600;
 }
-.s-draft { background: #ffffff; color: #374151; }
-.s-optimized { background: rgba(59, 130, 246, 0.15); color: #3b82f6; }
-.s-listed { background: rgba(16, 185, 129, 0.15); color: #10b981; }
-.s-archived { background: #ffffff; color: #374151; }
+.status-draft { background: #ffffff; color: #374151; }
+.status-fill-fields { background: rgba(59, 130, 246, 0.15); color: #3b82f6; }
+.status-listed { background: rgba(16, 185, 129, 0.15); color: #10b981; }
+.status-archived { background: #ffffff; color: #374151; }
 
 .alert-body { display: flex; flex-direction: column; gap: 6px; }
 .alert-issue {

@@ -9,6 +9,7 @@ const EXT_VERSION = "v2.1.8"; // 顶栏显示，确认是否加载新版
 let spProduct = null;
 let spSelectedImages = new Set();
 let spSelectedSkus = new Set();
+let spSkuAI = {}; // skuId -> 最近一次 AI 补全结果
 let spSkuInputs = {}; // skuId -> { priceEl, freightEl, qtyEl, otherEl } 引用
 let currentTabId = null;     // 当前 1688 标签页 id（用于反向点选）
 let lastSyncedSkuId = null;  // 最近一次被页面联动填价的卡片
@@ -197,6 +198,36 @@ function onProductExtracted(p) {
 
   // 页面状态更新
   updatePageStatus();
+  // 采集质量横幅（校验兜底可视化）
+  renderQualityBanner(p);
+}
+
+// 根据 product._validation 渲染采集质量横幅
+function renderQualityBanner(product) {
+  const sec = document.getElementById("skuSection");
+  const list = document.getElementById("spSkuList");
+  let banner = document.getElementById("qualityBanner");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "qualityBanner";
+    banner.className = "quality-banner hidden";
+    if (sec && list) sec.insertBefore(banner, list);
+  }
+  const val = product && product._validation;
+  if (!val) { banner.classList.add("hidden"); return; }
+  banner.classList.remove("hidden");
+  const skuN = (product.variants || []).length;
+  if (val.level === "error") {
+    banner.className = "quality-banner qb-error";
+    banner.innerHTML = `✗ 采集失败：${(val.errors || []).join("；") || "数据缺失"}`;
+  } else if (val.level === "warn") {
+    banner.className = "quality-banner qb-warn";
+    const wc = (val.warnings || []).length;
+    banner.innerHTML = `⚠ 采集基本完成，但有 ${wc} 处待确认（已标红，请核对后手动修正）<span class="qb-detail">${(val.warnings || []).slice(0, 3).join("；")}${(wc > 3) ? "…" : ""}</span>`;
+  } else {
+    banner.className = "quality-banner qb-ok";
+    banner.innerHTML = `✓ 采集正常：${skuN} 个 SKU 均含进价与克重`;
+  }
 }
 
 // ====== 渲染图片网格 ======
@@ -233,8 +264,10 @@ function renderSkuList() {
     card.className = "sku-card" + (selected ? " selected" : "");
     card.dataset.skuId = v.sku_id;
     const thumb = v.image || "";
+    // 从校验结果取可疑字段（price/weight/stock），渲染时标红 + 不盲填
+    const sus = new Set(v._suspicious || []);
     const priceVal = (v.price != null && !isNaN(v.price)) ? v.price : "";
-    const priceDisplay = priceVal ? parseFloat(priceVal).toFixed(2) : "";
+    const priceDisplay = (!sus.has("price") && priceVal) ? parseFloat(priceVal).toFixed(2) : "";
     const weightVal = (v.weight != null && !isNaN(v.weight)) ? v.weight : "";
     // 从状态恢复之前填的值（如果有）；否则用商品级运费作为默认值
     // 注意：旧缓存可能是 ""，视为未填写，仍需fallback到默认值
@@ -263,15 +296,15 @@ function renderSkuList() {
         <div class="sku-fields">
           <div class="sku-field">
             <label>重量(g)</label>
-            <input type="number" class="sku-weight-input" value="${weightVal}" placeholder="克重" step="0.1" title="从 1688 SKU 表格采集的重量">
+            <input type="number" class="sku-weight-input${sus.has('weight') ? ' suspicious' : ''}" value="${sus.has('weight') ? '' : weightVal}" placeholder="克重" step="0.1" title="从 1688 SKU 表格采集的重量">
           </div>
           <div class="sku-field">
             <label>库存(件)</label>
-            <input type="number" class="sku-stock-input" value="${v.stock || 0}" placeholder="库存" step="1" readonly title="从 1688 采集的库存">
+            <input type="number" class="sku-stock-input${sus.has('stock') ? ' suspicious' : ''}" value="${v.stock || 0}" placeholder="库存" step="1" readonly title="从 1688 采集的库存">
           </div>
           <div class="sku-field">
             <label>进价(元)</label>
-            <input type="number" class="sku-price-input" value="${priceVal}" placeholder="0.00" step="0.01" title="1688 进货价">
+            <input type="number" class="sku-price-input${sus.has('price') ? ' suspicious' : ''}" value="${sus.has('price') ? '' : priceVal}" placeholder="0.00" step="0.01" title="1688 进货价">
           </div>
         </div>
 
@@ -296,6 +329,7 @@ function renderSkuList() {
           <div class="result-row best"><span>单件成本<small>（进价+运费摊分）</small></span><span class="sku-unit">- 元/件</span></div>
         </div>
 
+        ${sus.size ? `<div class="sku-warn">⚠ 待确认：${[...sus].map(f => ({ price: "进价", weight: "克重", stock: "库存" }[f])).filter(Boolean).join("、")}</div>` : ""}
         <div class="sku-actions">
           <button class="btn small sku-import-btn" data-sku-id="${v.sku_id}" type="button">导入商品库</button>
         </div>
@@ -458,16 +492,28 @@ function fillCardFromLive(skuId, data) {
 
   // 1) 进价（单件价格 = 总商品价 / 数量，或直接取价签单价）
   const priceInput = card.querySelector(".sku-price-input");
-  if (priceInput && data.price > 0) {
-    priceInput.value = Number(data.price).toFixed(2);
-    priceInput.dispatchEvent(new Event("input", { bubbles: true }));
+  if (priceInput) {
+    if (data.price > 0 && !data.suspiciousPrice) {
+      priceInput.value = Number(data.price).toFixed(2);
+      priceInput.classList.remove("suspicious");
+      priceInput.dispatchEvent(new Event("input", { bubbles: true }));
+    } else if (data.suspiciousPrice) {
+      priceInput.classList.add("suspicious");
+      priceInput.title = "页面进价异常，请手动确认";
+    }
   }
 
   // 2) 运费
   const freightInput = card.querySelector(".sku-freight-input");
-  if (freightInput && data.freight > 0) {
-    freightInput.value = Number(data.freight).toFixed(2);
-    freightInput.dispatchEvent(new Event("input", { bubbles: true }));
+  if (freightInput) {
+    if (data.freight > 0 && !data.suspiciousFreight) {
+      freightInput.value = Number(data.freight).toFixed(2);
+      freightInput.classList.remove("suspicious");
+      freightInput.dispatchEvent(new Event("input", { bubbles: true }));
+    } else if (data.suspiciousFreight) {
+      freightInput.classList.add("suspicious");
+      freightInput.title = "页面运费异常，请手动确认";
+    }
   }
 
   // 3) 数量
@@ -649,8 +695,16 @@ async function handleImportAll() {
       return;
     }
 
-    const ids = (resp.data && resp.data.product_ids) || [];
-    showImportResult(`已导入 ${payloads.length} 个 SKU`, "ok");
+    const result = resp.data || {};
+    const ids = result.product_ids || [];
+    const total = Number(result.total || payloads.length);
+    const successCount = Number(result.success_count ?? ids.length);
+    const failedCount = Math.max(0, total - successCount);
+    showImportResult(
+      `批量导入完成：成功 ${successCount}，失败 ${failedCount}，待 AI ${ids.length}`,
+      failedCount ? "fail" : "ok",
+      { productIds: ids, batchTotal: total }
+    );
   } catch (err) {
     document.getElementById("importResultList").innerHTML = `<p class="import-fail">导入异常: ${err.message}</p>`;
   } finally {
@@ -670,7 +724,9 @@ async function handleImportOne(skuId) {
   try {
     const res = await importAndComplete(v, { doAI: false });
     if (btn) { btn.textContent = "已导入"; btn.style.borderColor = "#10b981"; btn.style.color = "#10b981"; }
-    showImportResult(`成功导入: ${v.spec_text || v.spec || skuId}`, "ok");
+    showImportResult(`成功导入: ${v.spec_text || v.spec || skuId}（待 AI）`, "ok", {
+      productId: res.productId,
+    });
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = "导入商品库"; }
     showImportResult(`导入失败: ${e.message}`, "fail");
@@ -678,14 +734,73 @@ async function handleImportOne(skuId) {
 }
 
 // ====== 显示导入/AI 操作结果（轻量 toast）======
-function showImportResult(msg, type) {
+function appUrl(path) {
+  return `http://localhost:5173/#${path}`;
+}
+
+function openAppPath(path) {
+  try {
+    const result = chrome.tabs.create({ url: appUrl(path) });
+    if (result && typeof result.catch === "function") result.catch(() => {});
+  } catch (_) { /* ignore navigation failures */ }
+}
+
+function renderWorkflowLinks({ productId = null, productIds = [] } = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "workflow-links";
+
+  const firstId = productId || productIds[0];
+  if (firstId) {
+    const aiLink = document.createElement("a");
+    aiLink.href = appUrl(`/ai-workbench?pid=${encodeURIComponent(firstId)}`);
+    aiLink.textContent = "继续 AI 工作台";
+    aiLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      openAppPath(`/ai-workbench?pid=${encodeURIComponent(firstId)}`);
+    });
+    wrap.appendChild(aiLink);
+
+    const productsLink = document.createElement("a");
+    productsLink.href = appUrl(`/products?highlight=${encodeURIComponent(firstId)}`);
+    productsLink.textContent = "打开商品库定位商品";
+    productsLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      openAppPath(`/products?highlight=${encodeURIComponent(firstId)}`);
+    });
+    wrap.appendChild(productsLink);
+  }
+
+  if (productIds.length > 0) {
+    const batchLink = document.createElement("a");
+    batchLink.href = appUrl("/products");
+    batchLink.textContent = "批量 AI 补全";
+    batchLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      triggerBatchAi(productIds, wrap.parentElement);
+    });
+    wrap.appendChild(batchLink);
+  }
+
+  const later = document.createElement("span");
+  later.className = "workflow-later";
+  later.textContent = "稍后处理";
+  wrap.appendChild(later);
+  return wrap;
+}
+
+function showImportResult(msg, type, options = {}) {
   const list = document.getElementById("importResultList");
   if (!list) return;
   const section = document.getElementById("importResultSection");
   if (section) section.classList.remove("hidden");
-  const div = document.createElement("p");
+  const div = document.createElement("div");
   div.className = type === "ok" ? "import-ok" : "import-fail";
-  div.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  const message = document.createElement("p");
+  message.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  div.appendChild(message);
+  if (options.productId || (options.productIds && options.productIds.length)) {
+    div.appendChild(renderWorkflowLinks(options));
+  }
   list.prepend(div);
   // 只保留最近 5 条
   while (list.children.length > 5) list.removeChild(list.lastChild);

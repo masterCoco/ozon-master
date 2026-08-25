@@ -11,10 +11,10 @@ function extractFullProduct() {
   if (data) {
     const merged = _mergeJSData(data);
     if (merged && merged.title) {
-      return merged;
+      return _postProcessProduct(merged);
     }
   }
-  return _extractFromDOM();
+  return _postProcessProduct(_extractFromDOM());
 }
 
 /**
@@ -126,15 +126,6 @@ function _mergeJSData(data) {
     freight: _extractFreightFromDOM(),
     _source: "js-data",
   };
-
-  // 给没有独立 SKU 图的 variant 默认填充商品主图
-  if (result.variants.length && result.images.length) {
-    for (const v of result.variants) {
-      if (!v.image) v.image = result.images[0];
-    }
-  }
-
-  return result;
 }
 
 /**
@@ -1970,7 +1961,7 @@ function _extractWeightFromDOM() {
   }
 
   // ===== 4. 全文正则兜底 =====
-  const text = document.body.innerText;
+  const text = (document.body && (document.body.innerText || document.body.textContent)) || "";
   const patterns = [
     /毛重[：:\s]*([\d.]+)\s*(kg|千克|g|克|斤)/i,
     /净重[：:\s]*([\d.]+)\s*(kg|千克|g|克|斤)/i,
@@ -2035,7 +2026,7 @@ function _extractPackageSizeFromDOM() {
   }
 
   // ===== 3. 全文正则兜底 =====
-  const text = document.body.innerText;
+  const text = (document.body && (document.body.innerText || document.body.textContent)) || "";
   const m = text.match(/包装尺寸[：:\s]*([\d.]+)\s*[×x*X]\s*([\d.]+)\s*[×x*X]\s*([\d.]+)\s*(cm|厘米|mm|毫米)?/i);
   if (m) return `${m[1]}×${m[2]}×${m[3]}${m[4] || "cm"}`;
   const m2 = text.match(/尺寸[：:\s]*([\d.]+)\s*[×x*X]\s*([\d.]+)\s*[×x*X]\s*([\d.]+)/);
@@ -2347,10 +2338,100 @@ function _pickFreight(offer) {
   return hasReal ? tpl : null;
 }
 
+// =====================================================================
+// 采集后处理 + 校验（DOM 为主 + 校验兜底架构核心）
+// =====================================================================
+
+/**
+ * 统一后处理：补 SKU 主图 + 跑校验，把结果挂到 product._validation 与每个 v._suspicious。
+ * 任何提取路径（JS 数据 / DOM）出口都走这里，保证产物结构一致、页面渲染有统一依据。
+ */
+function _postProcessProduct(product) {
+  if (!product || typeof product !== "object") {
+    return { _validation: { level: "error", warnings: [], errors: ["采集结果为空"], suspicious: {} } };
+  }
+  // 1) SKU 无独立图时，回退商品主图第一张（修复原 _mergeJSData 死代码导致的无图问题）
+  if (product.variants && product.variants.length && product.images && product.images.length) {
+    const cover = (typeof product.images[0] === "string")
+      ? product.images[0]
+      : (product.images[0] && product.images[0].url) || "";
+    if (cover) {
+      for (const v of product.variants) {
+        if (!v.image) v.image = cover;
+      }
+    }
+  }
+  // 2) 校验
+  const val = validateExtractedProduct(product);
+  product._validation = val;
+  if (product.variants && val.suspicious) {
+    for (const v of product.variants) {
+      v._suspicious = val.suspicious[v.sku_id] ? val.suspicious[v.sku_id].slice() : [];
+    }
+  }
+  return product;
+}
+
+/**
+ * 采集合理性校验。返回：
+ *   level: "ok" | "warn" | "error"
+ *   warnings: string[]
+ *   errors: string[]
+ *   suspicious: { [sku_id]: [field, ...] }   字段：price / weight / stock
+ * 校验不过的字段不盲填错值，sidepanel 渲染时据此标红 + 留空让手动确认。
+ */
+function validateExtractedProduct(product) {
+  const warnings = [];
+  const errors = [];
+  const suspicious = {};
+  let level = "ok";
+
+  const variants = product.variants || [];
+
+  if (variants.length === 0) {
+    errors.push("未采集到任何 SKU，请手动补充或检查页面");
+    level = "error";
+  } else if (variants.length > 100) {
+    warnings.push(`SKU 数量异常多（${variants.length}），可能误采了参数表，请核对`);
+    level = "warn";
+  }
+
+  for (const v of variants) {
+    const sus = [];
+    // 进价
+    if (!(v.price > 0)) {
+      sus.push("price");
+      warnings.push(`「${v.spec_text || v.sku_id}」未采集到进价`);
+    } else if (v.price > 100000) {
+      sus.push("price");
+      warnings.push(`「${v.spec_text || v.sku_id}」进价异常高（${v.price}），请确认单位`);
+    }
+    // 克重
+    if (!(v.weight > 0)) {
+      sus.push("weight");
+      warnings.push(`「${v.spec_text || v.sku_id}」未采集到克重`);
+    }
+    // 库存（轻量，仅标 suspicious 供渲染参考，不进 warnings 刷屏）
+    if (!(v.stock > 0)) {
+      sus.push("stock");
+    }
+    if (sus.length) suspicious[v.sku_id] = sus;
+  }
+
+  // 商品级运费（轻量提示，不阻断导入）
+  if (!(product.freight > 0)) {
+    warnings.push("未采集到运费，单件成本将不含运费，可手动填写");
+  }
+
+  return { level, warnings, errors, suspicious };
+}
+
 // 暴露到 window 给 content script 用
 if (typeof window !== "undefined") {
   window.__OzonExtractor = {
     extractFullProduct,
+    _postProcessProduct,
+    validateExtractedProduct,
     checkOzonReadiness,
     checkCompleteness,
     calc1688Freight,

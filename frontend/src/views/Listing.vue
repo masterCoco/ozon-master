@@ -29,7 +29,7 @@
         <span class="toolbar-info" v-if="products.length">
           <b>{{ reviewableCount }}</b> 个可审核 · <b>{{ listedCount }}</b> 个已上架
         </span>
-        <span class="toolbar-info muted" v-else>还没有已优化的商品，请先去「AI 优化」处理</span>
+        <span class="toolbar-info muted" v-else>还没有可审核的商品，请先去「AI 工作台」处理</span>
       </div>
       <div class="toolbar-right">
         <span class="mode-badge" :class="ozonStatus.valid ? 'real' : 'mock'">
@@ -96,7 +96,7 @@
                   {{ hasDraft(p.id) ? '继续编辑' : '审核上架' }}
                 </button>
                 <span v-else-if="p.workflow?.stage === 'listed' || p.status === 'listed'" class="listed-label">已上架</span>
-                <span v-else class="hint">{{ p.workflow?.next_action?.label || '需先完成 AI 优化' }}</span>
+                <span v-else class="hint">{{ p.workflow?.next_action?.label || '需先完成 AI 工作台处理' }}</span>
                 <div v-if="p.workflow?.blockers?.length" class="listing-blockers">
                   {{ p.workflow.blockers.slice(0, 2).join('；') }}
                 </div>
@@ -108,7 +108,7 @@
     </div>
 
     <div v-else class="empty-state">
-      <div class="empty-text">还没有商品。流程：1688 选品 → 快速入库 → AI 优化 → 上架</div>
+      <div class="empty-text">还没有商品。流程：1688 选品 → 快速入库 → AI 工作台 → 上架</div>
     </div>
 
     <!-- Toast -->
@@ -1691,7 +1691,7 @@ export default {
       return stages[workflow?.stage] || { draft: 'draft', ready: 'ready', optimized: 'optimized', listed: 'listed' }[s] || 'draft'
     },
     statusLabel(s) {
-      return { draft: '待优化', ready: '就绪待审核', optimized: '已优化', listed: '已上架' }[s] || '待优化'
+      return { draft: '待入库待 AI', ready: '待审核上架', optimized: '待补字段', listed: '已上架' }[s] || '待入库待 AI'
     },
     workflowLabel(p) {
       return p.workflow?.label || this.statusLabel(p.status)

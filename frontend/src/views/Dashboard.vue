@@ -139,7 +139,7 @@ export default {
       quickActions: [
         { title: '1688选品', desc: '搜索采集货源', path: '/sourcing' },
         { title: '轻小件选品', desc: '智能扫描选品', path: '/lightweight' },
-        { title: 'AI工作台', desc: '关键词/分析/文案/生图', path: '/ai-workbench' },
+        { title: 'AI 工作台', desc: '关键词/分析/文案/图片处理', path: '/ai-workbench' },
         { title: 'Ozon上架', desc: '批量发布', path: '/listing' },
         { title: '利润分析', desc: 'P&L明细', path: '/profit' },
         { title: '商品诊断', desc: '健康检查', path: '/diagnosis' },
@@ -148,8 +148,8 @@ export default {
       pipelineSteps: [
         { name: '选品采集', path: '/sourcing', desc: '在「1688选品」搜货源，一键入库。也可走「轻小件选品」智能扫描。' },
         { name: '商品库', path: '/products', desc: '所有商品在此管理，每行都能看到流水线进度和「下一步」按钮。' },
-        { name: 'AI工作台', path: '/ai-workbench', desc: '用 Opus 做关键词/产品分析/场景/文案/标签/生图。' },
-        { name: '生成图片', path: '/ai-workbench', desc: '在 AI工作台 用 Opus 生成商品图并上传 OSS。' },
+        { name: 'AI 工作台', path: '/ai-workbench', desc: '在 AI 工作台做关键词、产品分析、场景图、文案和标签处理。' },
+        { name: 'AI 生图', path: '/ai-workbench', desc: '在 AI 工作台完成商品图生成与上传 OSS。' },
         { name: 'Ozon上架', path: '/listing', desc: '核对类目、属性、利润后一键发布。上架后系统轮询 Ozon 确认真实结果。' },
       ],
     }

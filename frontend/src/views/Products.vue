@@ -97,7 +97,7 @@
     <div v-if="selectedIds.length" class="batch-bar">
       <span>已选 {{ selectedIds.length }} 个商品</span>
       <button @click="batchPipeline" class="btn-batch btn-pipeline-batch">批量流水线</button>
-      <button @click="batchOptimize" class="btn-batch">批量AI优化</button>
+      <button @click="batchOptimize" class="btn-batch">批量AI补全</button>
       <button @click="batchList" class="btn-batch">批量上架</button>
       <button @click="showPriceModal = true" class="btn-batch">批量调价</button>
       <button @click="batchArchive" class="btn-batch btn-batch-arch">批量归档</button>
@@ -162,9 +162,9 @@
             </div>
           </div>
         </div>
-        <!-- 生图入口已收敛到 AI工作台 / 上架补图，画廊只负责看图与管理 -->
+        <!-- 生图入口已收敛到 AI 工作台 / 上架补图，画廊只负责看图与管理 -->
         <div class="gallery-bottom">
-          <div class="gallery-hint">AI 生图请到 <b>AI 工作台 · 图片生成</b>，或上架审核时在「图片 &amp; 包材」直接 <b>AI 补图</b></div>
+          <div class="gallery-hint">AI 生图请到 <b>AI 工作台 · AI 生图</b>，或上架审核时在「图片 &amp; 包材」直接 <b>AI 补图</b></div>
         </div>
       </div>
     </div>
@@ -321,9 +321,9 @@ export default {
       currentFilter: 'all',
       filters: [
         { label: '全部', value: 'all', count: 0 },
-        { label: '待优化', value: 'draft', count: 0 },
+        { label: '待 AI', value: 'draft', count: 0 },
         { label: '已就绪', value: 'ready', count: 0 },
-        { label: '已优化', value: 'optimized', count: 0 },
+        { label: '待补字段', value: 'optimized', count: 0 },
         { label: '已上架', value: 'listed', count: 0 },
       ],
       showPriceModal: false,
@@ -612,9 +612,9 @@ export default {
       if (!this.selectedIds.length) return
       try {
         await axios.post('/api/products/batch-ai-complete', { product_ids: this.selectedIds })
-        toast.success('批量优化已启动！')
+        toast.success('批量 AI 补全已启动！')
         await this.loadProducts()
-      } catch (e) { toast.error('批量优化失败：' + (e.response?.data?.error || e.message)) }
+      } catch (e) { toast.error('批量 AI 补全失败：' + (e.response?.data?.error || e.message)) }
     },
     async batchList() {
       if (!this.selectedIds.length) return
@@ -662,7 +662,7 @@ export default {
       return stageMap[workflow?.stage] || map[status] || 'badge-gray'
     },
     statusLabel(status) {
-      const map = { draft: '待优化', ready: '就绪', optimized: '已优化', listed: '已上架', archived: '已归档' }
+      const map = { draft: '待 AI', ready: '已就绪', optimized: '待补字段', listed: '已上架', archived: '已归档' }
       return map[status] || status
     },
     workflowLabel(p) {
@@ -690,7 +690,7 @@ export default {
       const complexHas = Array.isArray(complex) && complex.length > 0
       return manualHas || mappedHas || complexHas
     },
-    // 当前商品在主流程（优化→生图→上架）里走到哪了
+    // 当前商品在主流程（AI→图片→上架）里走到哪了
     productSteps(p) {
       const stage = p.workflow?.stage
       const optimized = stage
@@ -700,8 +700,8 @@ export default {
         || (Array.isArray(p.images) && p.images.length > 0)
       const listed = stage === 'listed' || p.status === 'listed' || p.listing_status === 'success'
       return [
-        { key: 'optimized', label: '优化', done: optimized },
-        { key: 'imaged', label: '生图', done: imaged },
+        { key: 'optimized', label: 'AI', done: optimized },
+        { key: 'imaged', label: '图片', done: imaged },
         { key: 'listed', label: '上架', done: listed },
       ]
     },
@@ -720,9 +720,9 @@ export default {
       const next = this.productSteps(p).find((s) => !s.done)
       if (!next) return { label: '已完成', done: true, path: null }
       const map = {
-        optimized:  { label: '去优化', path: '/ai-workbench?pid=' + p.id },
-        imaged:  { label: '去生图', path: '/ai-workbench?pid=' + p.id },
-        listed:  { label: '去上架', path: '/listing?product_id=' + p.id },
+        optimized:  { label: '继续 AI 工作台', path: '/ai-workbench?pid=' + p.id },
+        imaged:  { label: '去图片处理', path: '/ai-workbench?pid=' + p.id },
+        listed:  { label: '进入上架审核', path: '/listing?product_id=' + p.id },
       }
       return { ...map[next.key], done: false }
     },

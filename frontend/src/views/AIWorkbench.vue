@@ -4,7 +4,7 @@
     <div class="wb-header">
       <div class="wb-title-row">
         <h2 class="wb-title">AI 铺品工作台</h2>
-        <span class="wb-subtitle">上传图片分析 → 智能关键词 → 产品分析 → 场景识别 → 营销文案 → 热门标签 → 图片生成</span>
+        <span class="wb-subtitle">上传图片分析 → 智能关键词 → 产品分析 → 场景识别 → 营销文案 → 热门标签 → AI 生图</span>
       </div>
       <div class="wb-actions">
         <label class="field inline">
@@ -51,7 +51,7 @@
     <div class="wb-empty" v-else>
       <div class="we-icon">🛒</div>
       <h3 class="we-title">选择一个商品，开始 AI 铺品</h3>
-      <p class="we-desc">从右上角或下方选择商品后，工作台会按七步帮你完成铺品：上传分析 → 关键词 → 产品分析 → 场景识别 → 营销文案 → 热门标签 → 图片生成。</p>
+      <p class="we-desc">从右上角或下方选择商品后，工作台会按七步帮你完成铺品：上传分析 → 关键词 → 产品分析 → 场景识别 → 营销文案 → 热门标签 → AI 生图。</p>
       <div class="we-select">
         <select v-model.number="selectedPid" @change="onSelectProduct" class="ipt">
           <option :value="null">-- 从商品库选择 --</option>
@@ -112,7 +112,7 @@
               <button :class="['iface-btn', { active: analyzeInterface === 'default' }]"
                       @click="analyzeInterface = 'default'">系统默认（视觉模型）</button>
               <button :class="['iface-btn', { active: analyzeInterface === 'opus' }]"
-                      @click="analyzeInterface = 'opus'">Opus 深度分析</button>
+                      @click="analyzeInterface = 'opus'">AI 模型深度分析</button>
             </div>
           </div>
           <div class="opt-group grow">
@@ -271,7 +271,7 @@
         <div v-else class="empty-hint">等待场景识别...（先选商品点「一键生成全部」，或上传参考图做智能分析）</div>
 
         <div class="prompt-box">
-          <label class="lbl">生成描述 (Prompt) — 供「07 图片生成」使用</label>
+          <label class="lbl">生成描述 (Prompt) — 供「07 AI 生图」使用</label>
           <textarea v-model="imgPrompt" rows="3" class="ipt area" placeholder="场景识别后将自动生成 Prompt，也可手动编辑..."></textarea>
         </div>
       </div>
@@ -346,13 +346,51 @@
       </div>
     </section>
 
-    <!-- ===== 08 图片生成（简化版：Prompt + 模型 + 尺寸 + 数量） ===== -->
+    <!-- ===== 08 AI 生图（简化版：Prompt + 模型 + 尺寸 + 数量） ===== -->
     <section class="wb-section" id="image-gen" :class="{ 'is-done': stepDone['image-gen'] }">
       <div class="sec-header">
         <span class="sec-num">07</span>
-        <span class="sec-title">图片生成</span>
+        <span class="sec-title">AI 生图</span>
         <span class="model-badge">Visionary · {{ imgModel }}</span>
       </div>
+
+      <!-- 生图花费对账：看清花在哪、省在哪（零额度读取） -->
+      <div class="cost-report" v-if="costReport && costReport.total_events">
+        <div class="cr-head">
+          <span class="cr-ico">💰</span>
+          <span class="cr-title">生图花费对账</span>
+          <span class="cr-spent" :class="{ on: costReport.has_spent }">
+            {{ costReport.has_spent ? '已花额度' : '未花钱' }}
+          </span>
+        </div>
+        <div class="cr-body">
+          <div class="cr-item" v-if="costReport.generate_events">
+            <span class="cr-num">{{ costReport.generate_events }}</span>
+            <span class="cr-label">真实生图 ({{ costReport.generate_images }}张)</span>
+          </div>
+          <div class="cr-item" v-if="costReport.cache_hits">
+            <span class="cr-num">{{ costReport.cache_hits }}</span>
+            <span class="cr-label">缓存复用 (省{{ costReport.cache_saved_images }}张)</span>
+          </div>
+          <div class="cr-item" v-if="costReport.precheck_blocks">
+            <span class="cr-num">{{ costReport.precheck_blocks }}</span>
+            <span class="cr-label">预检拦截 (未花)</span>
+          </div>
+          <div class="cr-item" v-if="costReport.failed_events">
+            <span class="cr-num warn">{{ costReport.failed_events }}</span>
+            <span class="cr-label">失败</span>
+          </div>
+          <div class="cr-item" v-if="costReport.last_duration_ms">
+            <span class="cr-num">{{ costReport.last_duration_ms }}ms</span>
+            <span class="cr-label">最近耗时</span>
+          </div>
+        </div>
+        <div class="cr-msg" v-if="costReport.message">{{ costReport.message }}</div>
+        <div class="cr-quota" v-if="costReport.quota_exhausted_hits">
+          ⚠ 检测到 {{ costReport.quota_exhausted_hits }} 次额度耗尽，请充值 visionary 后重试
+        </div>
+      </div>
+
       <div class="sec-body">
         <!-- 卡片 1：画面内容（Prompt + 俄语叠加） -->
         <div class="gen-card">
@@ -451,7 +489,7 @@
             <button class="btn-generate" @click="generateImages"
                     :disabled="imgGenerating || !imgPrompt.trim()">
               <span v-if="imgGenerating" class="spin">⟳</span>
-              {{ imgGenerating ? genProgressText : (selectedPid ? '生成并存入商品图库' : '生成图片') }}
+              {{ imgGenerating ? genProgressText : (selectedPid ? '生成并存入商品图库' : 'AI 生图') }}
             </button>
             <button class="btn-preview" @click="previewPrompt"
                     v-if="selectedPid" :disabled="previewing"
@@ -587,7 +625,7 @@ export default {
       cwInputText: '',
       // 07 热门标签
       hotTags: {},
-      // 08 图片生成（简化版：模型 / 尺寸 / 数量 + Prompt）
+      // 08 AI 生图（简化版：模型 / 尺寸 / 数量 + Prompt）
       imgPrompt: '',
       imgCount: 1,
       imgSize: '1:1',
@@ -621,6 +659,7 @@ export default {
       qcSummary: null,
       imgGenerating: false,
       generatedImages: [],
+      costReport: null,   // 生图花费对账（GET /api/ai-workbench/cost-report）
       savingProduct: false,
       // Prompt 预览（零额度自查：确认商品标题/品牌名没被喂给模型）
       previewing: false,
@@ -648,7 +687,7 @@ export default {
         { key: 'scenes', num: '04', label: '场景识别' },
         { key: 'copywriting', num: '05', label: '营销文案' },
         { key: 'tags', num: '06', label: '热门标签' },
-        { key: 'image-gen', num: '07', label: '图片生成' },
+        { key: 'image-gen', num: '07', label: 'AI 生图' },
       ],
       activeStep: 'upload-analyze',
     }
@@ -827,6 +866,7 @@ export default {
         await this.loadWorkbenchState(this.selectedPid)
         this.autoLoadProductImages(p)
         await this.loadWorkflow(this.selectedPid)
+        this.loadCostReport(this.selectedPid)   // 进工作台即拉取生图花费对账
       } else {
         this.referenceImages = []
       }
@@ -846,6 +886,16 @@ export default {
         if (state.copywriting) this.copywriting = state.copywriting
         if (Array.isArray(state.tags) && state.tags.length) this.hotTags = { tags: state.tags }
         if (typeof state.img_prompt === 'string' && state.img_prompt) this.imgPrompt = state.img_prompt
+        // 08 生图参数回载：只用「确实保存过的值」覆盖，避免新商品被默认值覆盖系统设置
+        if (state.img_model) this.imgModel = state.img_model
+        if (state.img_size) this.imgSize = state.img_size
+        if (state.img_fidelity) this.imgFidelity = state.img_fidelity
+        if (typeof state.img_count === 'number') this.imgCount = state.img_count
+        if (typeof state.img_verify === 'boolean') this.imgVerify = state.img_verify
+        if (typeof state.selected_scene === 'number') this.selectedScene = state.selected_scene
+        if (Array.isArray(state.keywords) && state.keywords.length) this.keywords = state.keywords
+        if (typeof state.img_overlay_enabled === 'boolean') this.imgOverlayEnabled = state.img_overlay_enabled
+        if (state.img_overlay_custom) this.imgOverlayCustom = state.img_overlay_custom
         this.showToast('已恢复上次 AI 工作台进度', 'info')
       } catch (e) {
         console.warn('加载 AI 工作台检查点失败:', e)
@@ -859,6 +909,15 @@ export default {
         console.warn('加载商品 workflow 失败:', e)
       }
     },
+    async loadCostReport(productId) {
+      if (!productId) return
+      try {
+        const res = await axios.get(`/api/ai-workbench/cost-report?product_id=${productId}`)
+        if (res.data && res.data.success) this.costReport = res.data
+      } catch (e) {
+        console.warn('加载生图花费对账失败:', e)
+      }
+    },
     checkpointPayload() {
       return {
         completed_steps: Object.entries(this.stepDone).filter(([, done]) => done).map(([key]) => key),
@@ -868,6 +927,16 @@ export default {
         copywriting: this.copywriting && Object.keys(this.copywriting).length ? this.copywriting : null,
         tags: this.hotTags?.tags || [],
         img_prompt: this.imgPrompt || '',
+        // 08 生图参数：切商品/刷新后恢复，避免重新选模型/尺寸/保真度/数量
+        img_model: this.imgModel,
+        img_size: this.imgSize,
+        img_fidelity: this.imgFidelity,
+        img_count: this.imgCount,
+        img_verify: this.imgVerify,
+        selected_scene: (typeof this.selectedScene === 'number') ? this.selectedScene : null,
+        keywords: this.keywords && this.keywords.length ? this.keywords : [],
+        img_overlay_enabled: this.imgOverlayEnabled,
+        img_overlay_custom: this.imgOverlayCustom || '',
       }
     },
     async saveWorkbenchState() {
@@ -1217,7 +1286,7 @@ export default {
       }
     },
 
-    // ---- 图片生成（简化版：Prompt + 模型 + 尺寸 + 数量） ----
+    // ---- AI 生图（简化版：Prompt + 模型 + 尺寸 + 数量） ----
     async generateImages() {
       if (!this.imgPrompt.trim()) { this.showToast('请填写 Prompt', 'warning'); return }
       this.imgGenerating = true
@@ -1229,13 +1298,17 @@ export default {
         const refs = this.referenceImages.slice(0, 3)
         // 质检需要参考图作基准；没有参考图时强制关闭，避免白等一轮视觉调用
         const verify = this.imgVerify && refs.length > 0
+        // 分辨率：nano-banana-2-lite 仅支持 1K，其余模型统一 2K 提升质感（后端会按模型能力再规范化）
+        const resolution = this.imgModel === 'nano-banana-2-lite' ? '1K' : '2K'
         const common = {
           size: this.imgSize,
           model: this.imgModel,
           reference_images: refs,
           fidelity: this.imgFidelity,
           verify,
-          min_score: 60,
+          min_score: 70,
+          resolution,
+          max_retries: 1,
         }
         // 质检会额外跑视觉模型（含失败重生成），超时上调到 5 分钟
         const timeout = verify ? 300000 : 180000
@@ -1330,6 +1403,8 @@ export default {
     },
     goToListingWithRefresh() {
       if (!this.selectedPid) return
+      // 跳转前先 flush 检查点，避免「去上架」后切回工作台时生图参数/中间态丢失
+      this.saveWorkbenchState()
       this.$router.push({ path: '/listing', query: { product_id: this.selectedPid, refresh: '1' } })
     },
 
@@ -1897,7 +1972,7 @@ export default {
 .tags-actions { display: flex; gap: 6px; justify-content: flex-end; }
 .tag-count { font-size: 12px; color: #6b7280; }
 
-/* ===== 08 图片生成（简化版） ===== */
+/* ===== 08 AI 生图（简化版） ===== */
 .gen-options-simple { display: flex; gap: 32px; flex-wrap: wrap; }
 .opt-group { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
 
@@ -2023,6 +2098,31 @@ export default {
   padding: 4px 12px;
 }
 .gen-meta-tag.warning { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+
+/* ===== 生图花费对账卡片 ===== */
+.cost-report {
+  background: linear-gradient(180deg, #f0f7ff 0%, #eaf3ff 100%);
+  border: 1px solid #d6e6ff; border-radius: 12px;
+  padding: 12px 16px; margin-bottom: 16px;
+}
+.cost-report .cr-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.cost-report .cr-ico { font-size: 16px; }
+.cost-report .cr-title { font-weight: 600; font-size: 14px; color: #1f2937; }
+.cost-report .cr-spent {
+  margin-left: auto; font-size: 12px; padding: 2px 10px; border-radius: 999px;
+  background: #e5e7eb; color: #6b7280;
+}
+.cost-report .cr-spent.on { background: #fef2f2; color: #dc2626; }
+.cost-report .cr-body { display: flex; flex-wrap: wrap; gap: 18px; }
+.cost-report .cr-item { display: flex; flex-direction: column; }
+.cost-report .cr-num { font-size: 18px; font-weight: 700; color: #1d4ed8; }
+.cost-report .cr-num.warn { color: #d97706; }
+.cost-report .cr-label { font-size: 12px; color: #6b7280; }
+.cost-report .cr-msg { margin-top: 10px; font-size: 12px; color: #4b5563; }
+.cost-report .cr-quota {
+  margin-top: 8px; font-size: 12px; color: #b45309;
+  background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 6px 10px;
+}
 
 /* 沉淀到商品：保存 AI 俄语信息按钮 */
 .save-to-product {

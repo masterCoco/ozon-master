@@ -690,7 +690,8 @@ async function importSingle() {
       status.innerHTML = `
         采集成功！商品 ID：${pid}<br><br>
         <a href="#" id="triggerAiLink" style="display:block;padding:6px;margin:4px 0;background:#005bff;color:white;border-radius:6px;text-align:center;text-decoration:none;">触发 AI 补全（翻译+定价+标题）</a>
-        <a href="#" id="openProductListLink" style="display:block;padding:6px;margin:4px 0;background:#e1e5ea;color:#333;border-radius:6px;text-align:center;text-decoration:none;">去商品列表补字段</a>
+        <a href="#" id="openAiWorkbenchLink" style="display:block;padding:6px;margin:4px 0;background:#6d4aff;color:white;border-radius:6px;text-align:center;text-decoration:none;">继续 AI 工作台</a>
+        <a href="#" id="openProductListLink" style="display:block;padding:6px;margin:4px 0;background:#e1e5ea;color:#333;border-radius:6px;text-align:center;text-decoration:none;">打开商品库定位商品</a>
         <a href="#" id="skipLink" style="display:block;padding:6px;margin:4px 0;color:#888;text-align:center;text-decoration:underline;">稍后处理，继续采集下一个</a>
       `;
       // 绑定三个选项
@@ -701,11 +702,18 @@ async function importSingle() {
           triggerAiComplete([pid], status);
         });
       }
+      const workbenchLink = document.getElementById("openAiWorkbenchLink");
+      if (workbenchLink && pid !== "—") {
+        workbenchLink.addEventListener("click", (e) => {
+          e.preventDefault();
+          chrome.tabs.create({ url: appUrl(`/ai-workbench?pid=${encodeURIComponent(pid)}`) });
+        });
+      }
       const listLink = document.getElementById("openProductListLink");
       if (listLink) {
         listLink.addEventListener("click", (e) => {
           e.preventDefault();
-          chrome.tabs.create({ url: "http://localhost:5173" });
+          chrome.tabs.create({ url: appUrl(`/products?highlight=${encodeURIComponent(pid)}`) });
         });
       }
       const skipLink = document.getElementById("skipLink");
@@ -772,12 +780,21 @@ async function importBatch() {
       const result = resp.data;
       const pids = result.product_ids || [];
       status.className = "import-status success";
-      status.innerHTML = `批量导入完成！${result.success_count}/${result.total} 个（draft 状态）<br><a href="#" id="batchAiLink" style="color:#005bff;text-decoration:underline;">点此批量 AI 补全</a>`;
+      status.innerHTML = `批量导入完成！${result.success_count}/${result.total} 个（待 AI）<br>
+        <a href="#" id="batchAiLink" style="color:#005bff;text-decoration:underline;">点此批量 AI 补全</a>
+        ${pids.length ? `<br><a href="#" id="batchProductsLink" style="color:#005bff;text-decoration:underline;">打开商品库定位首个商品</a>` : ""}`;
       const aiLink = document.getElementById("batchAiLink");
       if (aiLink && pids.length) {
         aiLink.addEventListener("click", (e) => {
           e.preventDefault();
           triggerBatchAi(pids, status);
+        });
+      }
+      const productsLink = document.getElementById("batchProductsLink");
+      if (productsLink && pids.length) {
+        productsLink.addEventListener("click", (e) => {
+          e.preventDefault();
+          chrome.tabs.create({ url: appUrl(`/products?highlight=${encodeURIComponent(pids[0])}`) });
         });
       }
     } else {
@@ -790,6 +807,10 @@ async function importBatch() {
   }
   btn.disabled = false;
   btn.textContent = `批量导入 (${batchSelected.length})`;
+}
+
+function appUrl(path) {
+  return `http://localhost:5173/#${path}`;
 }
 
 async function triggerBatchAi(productIds, statusEl) {

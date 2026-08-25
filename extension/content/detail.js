@@ -681,6 +681,10 @@ function extractLiveSelection() {
     unitPrice = price;                                // 兜底：价签单件价
   }
 
+  // 合理性校验：单件进价离谱（<0.1 或 >10000）或运费异常 → 标可疑，sidepanel 不盲填
+  const suspiciousPrice = unitPrice > 0 && (unitPrice < 0.1 || unitPrice > 10000);
+  const suspiciousFreight = (cart ? cart.freightPrice : 0) > 10000 || (cart && cart.freightPrice < 0);
+
   return {
     selectedSpec: specValues.join(" / "),
     specValues,
@@ -689,6 +693,8 @@ function extractLiveSelection() {
     qty: cart ? cart.itemCount : 0,
     singleSelected: single,
     hasSelection: specValues.length > 0 || (cart && cart.itemCount > 0),
+    suspiciousPrice,
+    suspiciousFreight,
     url: location.href,
     timestamp: Date.now(),
   };

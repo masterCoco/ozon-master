@@ -63,5 +63,28 @@ assert("尺码营销后缀已清洗 (无'前显胸大')", variants.every(v => !v
 assert("价格统一为 15.5 (来自 mainPrice)", variants.every(v => v.price === 15.5), `价格=${[...new Set(variants.map(v=>v.price))]}`);
 assert("没有 '、' 拼接的参数表脏 SKU", !variants.some(v => v.spec.includes("、")), "参数表脏数据混入");
 
+// ===== 采集质量校验（DOM 为主 + 校验兜底）=====
+try {
+  const product = sandbox.extractFullProduct();
+  assert("extractFullProduct 返回带 _validation", !!(product && product._validation), "无校验结果");
+  assert("采集质量 level 非 error", product._validation && product._validation.level !== "error", `level=${product._validation && product._validation.level}`);
+  assert("每个 SKU 都挂了 _suspicious 数组", product.variants.every(v => Array.isArray(v._suspicious)), "SKU 缺 _suspicious");
+  assert("16 SKU 均有 weight>0 与 price>0（非可疑进价/克重）", product.variants.every(v => v.weight > 0 && v.price > 0), "有 SKU 缺重量或进价");
+  // 单独验证死代码修复：_postProcessProduct 应给无图 SKU 回退商品主图（不依赖 jsdom 图片提取）
+  const fakeProduct = {
+    title: "测试", images: ["https://img.example.com/cover.jpg"],
+    variants: [
+      { sku_id: "a", spec: "X", price: 1, weight: 1, stock: 1 },
+      { sku_id: "b", spec: "Y", price: 2, weight: 2, stock: 2, image: "https://img.example.com/b.jpg" },
+    ],
+  };
+  const pp = sandbox._postProcessProduct(fakeProduct);
+  assert("无图 SKU 回退主图（死代码修复）", pp.variants.every(v => !!v.image), "有 SKU 无图");
+  assert("已有图的 SKU 不被主图覆盖", pp.variants.find(v => v.sku_id === "b").image === "https://img.example.com/b.jpg", "主图覆盖了原图");
+} catch (e) {
+  console.error("EXTRACT ERROR STACK:\n", e.stack);
+  assert("extractFullProduct 校验链路不抛异常", false, e.message);
+}
+
 console.log(`\n结果: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

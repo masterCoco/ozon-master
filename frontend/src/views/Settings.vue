@@ -331,8 +331,8 @@
         <div class="tip-item">
           <span class="tip-num">5</span>
           <div>
-            <strong>配置 Opus + OSS 解锁 AI 生图</strong>
-            <p>填入 wawapii 中转站配置与阿里 OSS 密钥，即可在「AI工作台」按 SKU 自动生图并上传回填</p>
+            <strong>配置 AI 模型 + OSS 解锁 AI 生图</strong>
+            <p>填入 wawapii 中转站配置与阿里 OSS 密钥，即可在「AI 工作台」按 SKU 自动生图并上传回填</p>
           </div>
         </div>
       </div>

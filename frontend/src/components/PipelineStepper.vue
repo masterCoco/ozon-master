@@ -27,10 +27,10 @@ export default {
   data() {
     return {
       stages: [
-        { key: 'sourcing', label: '选品采集', path: '/sourcing' },
-        { key: 'products', label: '商品库', path: '/products' },
-        { key: 'ai', label: 'AI优化·生图', path: '/ai-workbench' },
-        { key: 'listing', label: 'Ozon上架', path: '/listing' },
+        { key: 'sourcing', label: '选品 / 插件采集', path: '/sourcing' },
+        { key: 'products', label: '商品库 / 待 AI', path: '/products' },
+        { key: 'ai', label: 'AI 工作台 / 补全与生图', path: '/ai-workbench' },
+        { key: 'listing', label: '上架审核 → Ozon', path: '/listing' },
       ],
     }
   },
